@@ -18,7 +18,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
           fetch-depth: 0 
 
       - name: Run Build / Tests
@@ -145,7 +145,7 @@ jobs:
         id: set_release_info
         if: env.BUILD_STATUS == 'success'
         env:
-          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           REPO_FULL: ${{ github.repository }}
         run: |
           echo "Build passed successfully! Preparing release..."
