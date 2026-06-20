@@ -246,6 +246,9 @@ jobs:
           ARTIFACT_FILE: ${{ needs.release.outputs.artifact_name }}
           ARTIFACT_SHA: ${{ needs.release.outputs.artifact_sha }}
         run: |
+          # Wait a moment for the Forgejo API to index the newly created release
+          sleep 10
+          
           # Fetch the release by tag to get the asset download URL
           RELEASE_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/releases/tags/$NEW_TAG")
           ASSET_URL=$(echo "$RELEASE_JSON" | jq -r --arg name "$ARTIFACT_FILE" '.assets[]? | select(.name == $name) | .browser_download_url' | head -n 1)
