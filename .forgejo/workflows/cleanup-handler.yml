@@ -13,7 +13,7 @@ jobs:
     steps:
       - name: Close Issue and Delete Branch
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
