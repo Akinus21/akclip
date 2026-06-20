@@ -14,74 +14,43 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 0
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
 
       - name: Run Build / Tests
         id: build
         continue-on-error: true
         run: |
-          echo "Detecting project type and running build/tests..."
-          
-          # Initialize build status
           BUILD_STATUS="failure"
           
           if [ -f "Cargo.toml" ]; then
             echo "Rust project detected. Installing Rust..."
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
             source "$HOME/.cargo/env"
-            
-            echo "Running cargo build --release and cargo test..."
             cargo build --release 2>&1 | tee build_output.log
             BUILD_RC=${PIPESTATUS[0]}
             cargo test 2>&1 | tee -a build_output.log
             TEST_RC=${PIPESTATUS[0]}
-            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then
-              BUILD_STATUS="success"
-            fi
-            
+            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
           elif [ -f "package.json" ]; then
-            echo "Node.js project detected. (Node/npm are pre-installed)"
+            echo "Node.js project detected."
             npm install 2>&1 | tee build_output.log
             INSTALL_RC=${PIPESTATUS[0]}
-            
-            if grep -q "\"build\"" package.json; then
-              npm run build 2>&1 | tee -a build_output.log
-              BUILD_RC=${PIPESTATUS[0]}
-            else
-              BUILD_RC=0
-            fi
-            
-            if grep -q "\"test\"" package.json; then
-              npm test 2>&1 | tee -a build_output.log
-              TEST_RC=${PIPESTATUS[0]}
-            else
-              TEST_RC=0
-            fi
-            
-            if [ "$INSTALL_RC" -eq 0 ] && [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then
-              BUILD_STATUS="success"
-            fi
-            
+            if grep -q "\"build\"" package.json; then npm run build 2>&1 | tee -a build_output.log; BUILD_RC=${PIPESTATUS[0]}; else BUILD_RC=0; fi
+            if grep -q "\"test\"" package.json; then npm test 2>&1 | tee -a build_output.log; TEST_RC=${PIPESTATUS[0]}; else TEST_RC=0; fi
+            if [ "$INSTALL_RC" -eq 0 ] && [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
           elif [ -f "go.mod" ]; then
             echo "Go project detected. Installing Go..."
             wget -q https://go.dev/dl/go1.22.2.linux-amd64.tar.gz
             sudo tar -C /usr/local -xzf go1.22.2.linux-amd64.tar.gz
             export PATH=$PATH:/usr/local/go/bin
-            
-            echo "Running go build and go test..."
             go build ./... 2>&1 | tee build_output.log
             BUILD_RC=${PIPESTATUS[0]}
             go test ./... 2>&1 | tee -a build_output.log
             TEST_RC=${PIPESTATUS[0]}
-            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then
-              BUILD_STATUS="success"
-            fi
-            
+            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
           elif [ -f "CMakeLists.txt" ] || find . -name "*.cpp" -o -name "*.c" | grep -q .; then
             echo "C/C++ project detected. Installing build tools..."
             sudo apt-get update && sudo apt-get install -y build-essential cmake > /dev/null 2>&1
-            
             if [ -f "CMakeLists.txt" ]; then
               mkdir -p build && cd build
               cmake .. 2>&1 | tee ../build_output.log
@@ -89,36 +58,26 @@ jobs:
               make 2>&1 | tee -a ../build_output.log
               MAKE_RC=${PIPESTATUS[0]}
               cd ..
-              if [ "$CMAKE_RC" -eq 0 ] && [ "$MAKE_RC" -eq 0 ]; then
-                BUILD_STATUS="success"
-              fi
+              if [ "$CMAKE_RC" -eq 0 ] && [ "$MAKE_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
             else
               make 2>&1 | tee build_output.log
               MAKE_RC=${PIPESTATUS[0]}
-              if [ "$MAKE_RC" -eq 0 ]; then
-                BUILD_STATUS="success"
-              fi
+              if [ "$MAKE_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
             fi
-            
           elif [ -f "requirements.txt" ] || [ -f "setup.py" ] || [ -f "pyproject.toml" ]; then
-            echo "Python project detected. (Python3 is pre-installed)"
+            echo "Python project detected."
             python3 -m venv venv
             source venv/bin/activate
             pip install -r requirements.txt 2>/dev/null || pip install -e . 2>&1 | tee build_output.log
             INSTALL_RC=${PIPESTATUS[0]}
             pip install pytest > /dev/null 2>&1
-            
             if [ -d "tests" ] || find . -name "test_*.py" | read; then
               python -m pytest 2>&1 | tee -a build_output.log
               TEST_RC=${PIPESTATUS[0]}
             else
               TEST_RC=0
             fi
-            
-            if [ "$INSTALL_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then
-              BUILD_STATUS="success"
-            fi
-            
+            if [ "$INSTALL_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
           elif [ -f "Makefile" ]; then
             echo "Makefile detected. Installing build-essential..."
             sudo apt-get update && sudo apt-get install -y build-essential > /dev/null 2>&1
@@ -126,16 +85,12 @@ jobs:
             BUILD_RC=${PIPESTATUS[0]}
             make test 2>&1 | tee -a build_output.log
             TEST_RC=${PIPESTATUS[0]}
-            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then
-              BUILD_STATUS="success"
-            fi
-            
+            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
           else
             echo "No standard project configuration found. Defaulting to success."
             echo "No build commands run." > build_output.log
             BUILD_STATUS="success"
           fi
-          
           echo "BUILD_STATUS=$BUILD_STATUS" >> $GITHUB_ENV
 
       - name: Create Pull Request (If Passed)
@@ -152,20 +107,13 @@ jobs:
         run: |
           echo "Build failed. Sending logs to Ollama..."
           ERROR_LOGS=$(cat build_output.log)
-          
-          # Gather current codebase context
           CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name 'build_output.log' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
           
-          # Write prompt to a file to avoid bash escaping/injection issues
           cat > /tmp/prompt.txt << EOF
           You are a senior developer. The build failed with this output:
-
           $ERROR_LOGS
-
           Here is the current codebase context:
-
           $CODEBASE_CONTEXT
-
           Instructions:
           Fix the code so the build passes. Do not modify anything under .forgejo/workflows.
           Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:
@@ -175,34 +123,28 @@ jobs:
           <<<END>>>
           EOF
 
-          # Create JSON payload using jq --rawfile
-          jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" \
-            '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
+          jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
 
-          # Call Ollama API
-          RESPONSE=$(curl -s -X POST https://ollama.akinus21.com/api/generate \
-            -H "Content-Type: application/json" \
-            -d @/tmp/payload.json)
+          RESPONSE=""
+          for i in {1..5}; do
+            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
+              -H "Content-Type: application/json" \
+              -d @/tmp/payload.json)
+            
+            if echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
+              echo "Ollama call successful."
+              break
+            fi
+            echo "Ollama call failed or returned invalid JSON. Retry $i/5 in 10 seconds..."
+            sleep 10
+          done
           
-          echo "Raw Ollama API Response:"
-          echo "$RESPONSE"
-          
-          echo "Applying Ollama fix..."
+          echo "Raw Ollama API Response: $RESPONSE"
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
           cat ollama_raw_output.txt
 
-          # Parse the custom format and write files
           awk '
-          /^<<<FILE_PATH>>>/ { 
-              path=$0; 
-              sub(/^<<<FILE_PATH>>>/, "", path); 
-              gsub(/^[ \t]+|[ \t]+$/, "", path);
-              if (path == "") next;
-              print "Creating file: " path; 
-              system("mkdir -p $(dirname " path ")"); 
-              file=path; 
-              next 
-          }
+          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname " path ")"); file=path; next }
           /^<<<CONTENT>>>/ { next }
           /^<<<END>>>/ { file=""; next }
           file != "" { print $0 > file }
@@ -212,5 +154,4 @@ jobs:
           git config --global user.email "devops-bot@akinus21.com"
           git add .
           git commit -m "AI: Fix build failure"
-          # Force push to overwrite remote and continue the iteration loop
           git push -f origin "${GITHUB_REF#refs/heads/}"
