@@ -1,0 +1,357 @@
+# release-handler.yml
+name: Release Handler
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      build_status: ${{ steps.set_status.outputs.build_status }}
+      new_tag: ${{ steps.set_release_info.outputs.new_tag }}
+      artifact_name: ${{ steps.set_release_info.outputs.artifact_name }}
+      artifact_sha: ${{ steps.set_release_info.outputs.artifact_sha }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          fetch-depth: 0 
+
+      - name: Run Build / Tests
+        id: build
+        continue-on-error: true
+        run: |
+          echo "Detecting project type and running build/tests for Release..."
+          BUILD_STATUS="failure"
+          
+          if [ -f "Cargo.toml" ]; then
+            echo "Rust project detected. Installing Rust..."
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            source "$HOME/.cargo/env"
+            cargo build --release 2>&1 | tee build_output.log
+            BUILD_RC=${PIPESTATUS[0]}
+            cargo test 2>&1 | tee -a build_output.log
+            TEST_RC=${PIPESTATUS[0]}
+            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+          elif [ -f "package.json" ]; then
+            echo "Node.js project detected."
+            npm install 2>&1 | tee build_output.log
+            INSTALL_RC=${PIPESTATUS[0]}
+            if grep -q "\"build\"" package.json; then npm run build 2>&1 | tee -a build_output.log; BUILD_RC=${PIPESTATUS[0]}; else BUILD_RC=0; fi
+            if grep -q "\"test\"" package.json; then npm test 2>&1 | tee -a build_output.log; TEST_RC=${PIPESTATUS[0]}; else TEST_RC=0; fi
+            if [ "$INSTALL_RC" -eq 0 ] && [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+          elif [ -f "go.mod" ]; then
+            echo "Go project detected. Installing Go..."
+            wget -q https://go.dev/dl/go1.22.2.linux-amd64.tar.gz
+            sudo tar -C /usr/local -xzf go1.22.2.linux-amd64.tar.gz
+            export PATH=$PATH:/usr/local/go/bin
+            go build ./... 2>&1 | tee build_output.log
+            BUILD_RC=${PIPESTATUS[0]}
+            go test ./... 2>&1 | tee -a build_output.log
+            TEST_RC=${PIPESTATUS[0]}
+            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+          elif [ -f "CMakeLists.txt" ] || find . -name "*.cpp" -o -name "*.c" | grep -q .; then
+            echo "C/C++ project detected. Installing build tools..."
+            sudo apt-get update && sudo apt-get install -y build-essential cmake > /dev/null 2>&1
+            if [ -f "CMakeLists.txt" ]; then
+              mkdir -p build && cd build
+              cmake .. 2>&1 | tee ../build_output.log
+              CMAKE_RC=${PIPESTATUS[0]}
+              make 2>&1 | tee -a ../build_output.log
+              MAKE_RC=${PIPESTATUS[0]}
+              cd ..
+              if [ "$CMAKE_RC" -eq 0 ] && [ "$MAKE_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+            else
+              make 2>&1 | tee build_output.log
+              MAKE_RC=${PIPESTATUS[0]}
+              if [ "$MAKE_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+            fi
+          elif [ -f "requirements.txt" ] || [ -f "setup.py" ] || [ -f "pyproject.toml" ]; then
+            echo "Python project detected."
+            python3 -m venv venv
+            source venv/bin/activate
+            pip install -r requirements.txt 2>/dev/null || pip install -e . 2>&1 | tee build_output.log
+            INSTALL_RC=${PIPESTATUS[0]}
+            pip install pytest > /dev/null 2>&1
+            if [ -d "tests" ] || find . -name "test_*.py" | read; then
+              python -m pytest 2>&1 | tee -a build_output.log
+              TEST_RC=${PIPESTATUS[0]}
+            else
+              TEST_RC=0
+            fi
+            if [ "$INSTALL_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+          elif [ -f "Makefile" ]; then
+            echo "Makefile detected. Installing build-essential..."
+            sudo apt-get update && sudo apt-get install -y build-essential > /dev/null 2>&1
+            make 2>&1 | tee build_output.log
+            BUILD_RC=${PIPESTATUS[0]}
+            make test 2>&1 | tee -a build_output.log
+            TEST_RC=${PIPESTATUS[0]}
+            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+          else
+            echo "No standard project configuration found. Defaulting to success."
+            echo "No build commands run." > build_output.log
+            BUILD_STATUS="success"
+          fi
+          echo "BUILD_STATUS=$BUILD_STATUS" >> $GITHUB_ENV
+
+      - name: Set Build Status Output
+        id: set_status
+        if: always()
+        run: echo "build_status=${BUILD_STATUS}" >> $GITHUB_OUTPUT
+
+      - name: AI Iteration (If Main Build Fails)
+        if: env.BUILD_STATUS != 'success'
+        run: |
+          echo "Main branch build failed. Sending logs to Ollama for fixing..."
+          ERROR_LOGS=$(cat build_output.log)
+          CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name 'build_output.log' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
+          cat > /tmp/prompt.txt << EOF
+          You are a senior developer. The build on the main branch failed with this output:
+          $ERROR_LOGS
+          Here is the current codebase context:
+          $CODEBASE_CONTEXT
+          Instructions:
+          Fix the code so the build passes. Do not modify anything under .forgejo/workflows.
+          Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:
+          <<<FILE_PATH>>> path/to/file.ext
+          <<<CONTENT>>>
+          your code here
+          <<<END>>>
+          EOF
+          jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
+          RESPONSE=$(curl -s -X POST https://ollama.akinus21.com/api/generate -H "Content-Type: application/json" -d @/tmp/payload.json)
+          echo "Raw Ollama API Response: $RESPONSE"
+          echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
+          cat ollama_raw_output.txt
+          awk '
+          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname " path ")"); file=path; next }
+          /^<<<CONTENT>>>/ { next }
+          /^<<<END>>>/ { file=""; next }
+          file != "" { print $0 > file }
+          ' ollama_raw_output.txt
+          git config --global user.name "DevOps Bot"
+          git config --global user.email "devops-bot@akinus21.com"
+          git add .
+          git commit -m "AI: Fix main branch build failure"
+          git push origin main
+          exit 0
+
+      - name: Create Release (If Main Build Passes)
+        id: set_release_info
+        if: env.BUILD_STATUS == 'success'
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          echo "Build passed successfully! Preparing release..."
+          # Extract repo name for binary naming
+          REPO_NAME=$(echo "$REPO_FULL" | awk -F'/' '{print $2}')
+          
+          git fetch --tags
+          LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+          BASE=${LATEST_TAG#v}
+          IFS='.' read -ra VERSION_PARTS <<< "$BASE"
+          MAJOR=${VERSION_PARTS[0]:-0}; MINOR=${VERSION_PARTS[1]:-0}; PATCH=${VERSION_PARTS[2]:-0}
+          PATCH=$((PATCH + 1))
+          NEW_TAG="v$MAJOR.$MINOR.$PATCH"
+          echo "Calculated next version: $NEW_TAG"
+
+          ARTIFACT_FILE="release-$NEW_TAG.zip"
+          mkdir -p release_artifacts
+          
+          if [ -f "Cargo.toml" ]; then
+            echo "Collecting Rust binary from target/release..."
+            # Determine the binary name from Cargo.toml
+            BINARY_NAME=$(grep -m1 '^name' Cargo.toml | awk -F'\"' '{print $2}')
+            if [ -z "$BINARY_NAME" ]; then BINARY_NAME="$REPO_NAME"; fi
+            
+            # Copy the binary and rename it to exactly match the repo name so the formula finds it
+            if [ -f "target/release/$BINARY_NAME" ]; then
+              cp "target/release/$BINARY_NAME" "release_artifacts/$REPO_NAME"
+            else
+              # Fallback if binary name detection failed
+              find target/release -maxdepth 1 -type f ! -name "*.d" ! -name "*.rlib" ! -name "*.rmeta" ! -name "*.o" ! -name "*.a" ! -name "*.pdb" -exec cp {} release_artifacts/ \;
+            fi
+          elif [ -f "package.json" ]; then
+            echo "Collecting Node.js artifacts from dist/build..."
+            [ -d "dist" ] && cp -r dist/* release_artifacts/
+            [ -d "build" ] && cp -r build/* release_artifacts/
+          elif [ -f "go.mod" ]; then
+            echo "Collecting Go binaries..."
+            # Go compiles to the root or bin directory
+            find . -maxdepth 1 -type f ! -name "*.go" ! -name "*.mod" ! -name "*.sum" -exec cp {} release_artifacts/ \;
+            [ -d "bin" ] && cp bin/* release_artifacts/ 2>/dev/null
+          elif [ -f "CMakeLists.txt" ]; then
+            echo "Collecting C/C++ binaries from build/..."
+            find build -type f -executable -exec cp {} release_artifacts/ \;
+          elif [ -f "Makefile" ]; then
+            echo "Collecting Makefile binaries..."
+            # Assuming make puts binaries in current dir or bin/
+            find . -maxdepth 1 -type f -executable -exec cp {} release_artifacts/ \;
+            [ -d "bin" ] && cp bin/* release_artifacts/ 2>/dev/null
+          fi
+          
+          if [ -z "$(ls -A release_artifacts)" ]; then
+            echo "No binaries found. Packaging source code instead."
+            zip -r $ARTIFACT_FILE . -x "*.git/*" "*.forgejo/*" "node_modules/*" "target/*" "venv/*" "*.zip" "release_artifacts/*" > /dev/null
+          else
+            cd release_artifacts
+            zip -r ../$ARTIFACT_FILE . > /dev/null
+            cd ..
+          fi
+          echo "Created $ARTIFACT_FILE"
+
+          COMMITS=$(git log --pretty=format:"%s" $LATEST_TAG..HEAD 2>/dev/null || git log --pretty=format:"%s")
+          cat > /tmp/release_prompt.txt << EOF
+          You are a release manager. Summarize the following git commit messages into a concise, user-friendly release note. 
+          Use bullet points. Do not include AI commit metadata, just the features and fixes.
+          Commits: $COMMITS
+          EOF
+          jq -n --rawfile prompt /tmp/release_prompt.txt --arg model "minimax-m2.7:cloud" '{model: $model, prompt: $prompt, stream: false}' > /tmp/release_payload.json
+          RESPONSE=$(curl -s -X POST https://ollama.akinus21.com/api/generate -H "Content-Type: application/json" -d @/tmp/release_payload.json)
+          RELEASE_NOTES=$(echo "$RESPONSE" | jq -r '.response')
+
+          RELEASE_PAYLOAD=$(jq -n --arg tag "$NEW_TAG" --arg body "$RELEASE_NOTES" '{tag_name: $tag, name: $tag, body: $body, target_commitish: "main", draft: false, prerelease: false}')
+          CREATE_RESPONSE=$(curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO_FULL/releases" -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/json" -d "$RELEASE_PAYLOAD")
+          RELEASE_ID=$(echo "$CREATE_RESPONSE" | jq -r '.id')
+          
+          if [ "$RELEASE_ID" != "null" ] && [ -n "$RELEASE_ID" ]; then
+            curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO_FULL/releases/$RELEASE_ID/assets?name=$ARTIFACT_FILE" -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/zip" --data-binary @$ARTIFACT_FILE
+          fi
+
+          # Save variables for output and next job
+          echo "new_tag=$NEW_TAG" >> $GITHUB_OUTPUT
+          echo "artifact_name=$ARTIFACT_FILE" >> $GITHUB_ENV
+          echo "artifact_name=$ARTIFACT_FILE" >> $GITHUB_OUTPUT
+          
+          # Calculate SHA256 for Homebrew formula
+          ARTIFACT_SHA=$(sha256sum $ARTIFACT_FILE | awk '{print $1}')
+          echo "artifact_sha=$ARTIFACT_SHA" >> $GITHUB_OUTPUT
+
+  update_brew_tap:
+    needs: release
+    if: ${{ needs.release.outputs.build_status == 'success' && vars.BREW_TAP_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Release & Asset Info
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          REPO: ${{ github.repository }}
+          NEW_TAG: ${{ needs.release.outputs.new_tag }}
+          ARTIFACT_FILE: ${{ needs.release.outputs.artifact_name }}
+          ARTIFACT_SHA: ${{ needs.release.outputs.artifact_sha }}
+        run: |
+          # Fetch the release by tag to get the asset download URL
+          RELEASE_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/releases/tags/$NEW_TAG")
+          ASSET_URL=$(echo "$RELEASE_JSON" | jq -r --arg name "$ARTIFACT_FILE" '.assets[]? | select(.name == $name) | .browser_download_url' | head -n 1)
+          
+          if [ -z "$ASSET_URL" ]; then
+            echo "Error: Could not find asset URL for $ARTIFACT_FILE"
+            echo "Release JSON: $RELEASE_JSON"
+            exit 1
+          fi
+          
+          # Set up variables for formula generation
+          echo "ASSET_URL=$ASSET_URL" >> $GITHUB_ENV
+          echo "ASSET_SHA=$ARTIFACT_SHA" >> $GITHUB_ENV
+          echo "VERSION=${NEW_TAG#v}" >> $GITHUB_ENV
+          
+          # Extract repo name and CamelCase it for the Ruby class
+          REPO_NAME=$(echo $REPO | awk -F'/' '{print $2}')
+          echo "REPO_NAME=$REPO_NAME" >> $GITHUB_ENV
+          CLASS_NAME=$(echo "$REPO_NAME" | sed -e 's/[._-]\([a-zA-Z0-9]\)/\u\1/g' -e 's/^./\u&/' -e 's/[^a-zA-Z0-9]//g')
+          echo "CLASS_NAME=$CLASS_NAME" >> $GITHUB_ENV
+
+      - name: Checkout Brew Tap Repo
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          repository: akinus/homebrew-akinus21-forge
+
+      - name: Generate Formula
+        run: |
+          mkdir -p Formula
+          cat > Formula/${REPO_NAME}.rb << EOF
+          class ${CLASS_NAME} < Formula
+            desc "Generated by AI DevOps Pipeline"
+            homepage "https://forge.akinus21.com/${{ github.repository }}"
+            url "${ASSET_URL}"
+            sha256 "${ASSET_SHA}"
+            version "${VERSION}"
+
+            def install
+              bin.install "${REPO_NAME}"
+            end
+
+            test do
+              assert_match "${VERSION}", shell_output("#{bin}/${REPO_NAME} --version")
+            end
+          end
+          EOF
+          echo "Generated Formula:"
+          cat Formula/${REPO_NAME}.rb
+
+      - name: Commit Formula to Tap
+        run: |
+          git config --global user.name "DevOps Bot"
+          git config --global user.email "devops-bot@akinus21.com"
+          git add Formula/${REPO_NAME}.rb
+          git commit -m "Update ${REPO_NAME} formula to ${VERSION}" || echo "No changes to commit"
+          git push
+
+  tidy_bot:
+    needs: release
+    if: ${{ needs.release.outputs.build_status == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tidy Branches and Issues
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "=== Tidy Bot Started ==="
+          OPEN_ISSUES_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/issues?state=open&type=issues&limit=50")
+          OPEN_ISSUE_NUMS=$(echo "$OPEN_ISSUES_JSON" | jq -r '.[].number')
+          BRANCHES=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/branches?limit=50" | jq -r '.[].name')
+          
+          for BRANCH in $BRANCHES; do
+            if [[ "$BRANCH" =~ ^(feature|bug|fix)/issue-([0-9]+)$ ]]; then
+              ISSUE_NUM="${BASH_REMATCH[2]}"
+              if echo "$OPEN_ISSUE_NUMS" | grep -q "^${ISSUE_NUM}$"; then
+                echo "Keeping $BRANCH"
+              else
+                echo "Deleting orphaned $BRANCH"
+                curl -s -X DELETE "http://forgejo:3000/api/v1/repos/$REPO/branches/$BRANCH" -H "Authorization: token $FORGEJO_TOKEN"
+              fi
+            fi
+          done
+          
+          echo "$OPEN_ISSUES_JSON" | jq -c '.[]' | while read -r issue; do
+            ISSUE_NUM=$(echo "$issue" | jq -r '.number')
+            LABELS=$(echo "$issue" | jq -r '.labels[].name')
+            IS_BUG=$(echo "$LABELS" | grep -iq "bug" && echo "yes" || echo "no")
+            IS_ENHANCEMENT=$(echo "$LABELS" | grep -iq "enhancement" && echo "yes" || echo "no")
+            
+            if [[ "$IS_BUG" == "yes" || "$IS_ENHANCEMENT" == "yes" ]]; then
+              BRANCH_EXISTS="no"
+              if [[ "$IS_BUG" == "yes" ]]; then
+                curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/$REPO/branches/bug/issue-$ISSUE_NUM" | grep -q 200 && BRANCH_EXISTS="yes"
+                curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/$REPO/branches/fix/issue-$ISSUE_NUM" | grep -q 200 && BRANCH_EXISTS="yes"
+              fi
+              if [[ "$IS_ENHANCEMENT" == "yes" ]]; then
+                curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/$REPO/branches/feature/issue-$ISSUE_NUM" | grep -q 200 && BRANCH_EXISTS="yes"
+              fi
+              
+              if [[ "$BRANCH_EXISTS" == "no" ]]; then
+                if [[ "$IS_BUG" == "yes" ]]; then LABEL_TO_TOGGLE="bug"; else LABEL_TO_TOGGLE="enhancement"; fi
+                curl -s -X DELETE "http://forgejo:3000/api/v1/repos/$REPO/issues/$ISSUE_NUM/labels/$LABEL_TO_TOGGLE" -H "Authorization: token $FORGEJO_TOKEN"
+                sleep 1
+                curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO/issues/$ISSUE_NUM/labels" -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/json" -d "{\"labels\": [\"$LABEL_TO_TOGGLE\"]}"
+              fi
+            fi
+          done

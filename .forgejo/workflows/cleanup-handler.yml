@@ -1,0 +1,52 @@
+# cleanup-handler.yml
+name: Cleanup & Close Issue
+
+on:
+  pull_request:
+    types: [closed]
+
+jobs:
+  cleanup:
+    # Only run if the PR was actually merged, not just closed without merging
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close Issue and Delete Branch
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          echo "PR was merged. Cleaning up..."
+          
+          # Extract the issue number from the branch name (e.g., "feature/issue-13" -> "13")
+          ISSUE_NUM=$(echo "$BRANCH" | grep -oE '[0-9]+$')
+          
+          echo "Extracted Issue Number: $ISSUE_NUM"
+          echo "Branch to delete: $BRANCH"
+          
+          # 1. Delete the merged branch via Forgejo API
+          echo "Deleting branch $BRANCH..."
+          curl -s -X DELETE "http://forgejo:3000/api/v1/repos/$REPO/branches/$BRANCH" \
+            -H "Authorization: token $FORGEJO_TOKEN"
+            
+          # 2. Close the issue and leave a comment
+          if [ -n "$ISSUE_NUM" ]; then
+            echo "Closing issue #$ISSUE_NUM..."
+            
+            # Post a comment on the issue
+            curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO/issues/$ISSUE_NUM/comments" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "{\"body\": \"✅ PR merged successfully! Branch \`$BRANCH\` has been deleted, and this issue is now closed.\"}"
+            
+            # Close the issue
+            curl -s -X PATCH "http://forgejo:3000/api/v1/repos/$REPO/issues/$ISSUE_NUM" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{"state": "closed"}'
+              
+            echo "Issue #$ISSUE_NUM closed successfully."
+          else
+            echo "No issue number found in branch name. Skipping issue closure."
+          fi

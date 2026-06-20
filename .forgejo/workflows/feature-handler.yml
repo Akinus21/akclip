@@ -1,0 +1,101 @@
+# feature-handler.yml
+name: AI Feature Handler
+
+on:
+  issues:
+    types: [labeled]
+
+jobs:
+  process-feature:
+    if: contains(github.event.issue.labels.*.name, 'enhancement')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          fetch-depth: 0
+
+      - name: Create Feature Branch
+        run: |
+          git checkout -b feature/issue-${{ github.event.issue.number }}
+
+      - name: Implement Feature with Ollama
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          # 1. Gather pertinent codebase context
+          echo "Gathering codebase context..."
+          CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
+          
+          # 2. Write prompt to a file
+          cat > /tmp/prompt.txt << EOF
+          You are a senior developer. Implement the following feature request:
+
+          Title: $ISSUE_TITLE
+          Description: $ISSUE_BODY
+
+          Here is some context from the current codebase:
+
+          $CODEBASE_CONTEXT
+
+          Instructions:
+          Write complete, production-ready code to implement this feature. Do not modify anything under .forgejo/workflows.
+          Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:
+          <<<FILE_PATH>>> path/to/file.ext
+          <<<CONTENT>>>
+          your code here
+          <<<END>>>
+          EOF
+
+          # 3. Create JSON payload using jq --rawfile
+          jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" \
+            '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
+
+          # 4. Call Ollama API
+          echo "Calling Ollama..."
+          RESPONSE=$(curl -s -X POST https://ollama.akinus21.com/api/generate \
+            -H "Content-Type: application/json" \
+            -d @/tmp/payload.json)
+          
+          echo "Raw Ollama API Response:"
+          echo "$RESPONSE"
+          
+          # 5. Extract and apply the files from the response
+          echo "Applying Ollama changes..."
+          echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
+          cat ollama_raw_output.txt
+
+          # Parse the custom format and write files
+          awk '
+          /^<<<FILE_PATH>>>/ { 
+              path=$0; 
+              sub(/^<<<FILE_PATH>>>/, "", path); 
+              gsub(/^[ \t]+|[ \t]+$/, "", path);
+              if (path == "") next;
+              print "Creating file: " path; 
+              system("mkdir -p $(dirname " path ")"); 
+              file=path; 
+              next 
+          }
+          /^<<<CONTENT>>>/ { next }
+          /^<<<END>>>/ { file=""; next }
+          file != "" { print $0 > file }
+          ' ollama_raw_output.txt
+
+      - name: Commit and Push
+        run: |
+          git config --global user.name "DevOps Bot"
+          git config --global user.email "devops-bot@akinus21.com"
+          git add .
+          git commit -m "AI: Implement feature from issue #${{ github.event.issue.number }}" || echo "No changes to commit"
+          # Force push to overwrite any stuck or concurrent remote branches
+          git push -f origin feature/issue-${{ github.event.issue.number }}
+
+      - name: Comment on Issue
+        run: |
+          curl -sf -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d '{"body": "🤖 AI feature implementation started. Branch: `feature/issue-${{ github.event.issue.number }}`"}'
