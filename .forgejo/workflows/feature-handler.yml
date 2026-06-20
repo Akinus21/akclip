@@ -3,11 +3,14 @@ name: AI Feature Handler
 
 on:
   issues:
-    types: [labeled]
+    types: [opened, labeled]
 
 jobs:
   process-feature:
-    if: contains(github.event.issue.labels.*.name, 'enhancement')
+    # Run if opened with the label, OR if labeled with the enhancement label
+    if: |
+      (github.event.action == 'opened' && contains(github.event.issue.labels.*.name, 'enhancement')) ||
+      (github.event.action == 'labeled' && github.event.label.name == 'enhancement')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
