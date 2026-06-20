@@ -58,9 +58,11 @@ jobs:
           # Commit the version bump so it's in the repo history
           git config --global user.name "DevOps Bot"
           git config --global user.email "devops-bot@akinus21.com"
-          git add Cargo.toml package.json pyproject.toml 2>/dev/null
+          # Use git add -A to safely stage only the files that exist and were modified
+          git add -A
           git commit -m "Bump version to $VERSION [skip ci]" || true
-          git push origin main || true
+          # Use HEAD:main to safely push from the detached HEAD state
+          git push origin HEAD:main || true
           
           # Save for later steps and jobs
           echo "new_tag=$NEW_TAG" >> $GITHUB_OUTPUT
