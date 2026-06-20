@@ -32,7 +32,6 @@ jobs:
           MINOR=${VERSION_PARTS[1]:-0}
           PATCH=${VERSION_PARTS[2]:-0}
           
-          # Loop until we find an unused tag
           while true; do
             PATCH=$((PATCH + 1))
             NEW_TAG="v$MAJOR.$MINOR.$PATCH"
@@ -43,7 +42,6 @@ jobs:
           echo "Calculated next unused version: $NEW_TAG"
           VERSION="${NEW_TAG#v}"
           
-          # Update version files based on language
           if [ -f "Cargo.toml" ]; then
             echo "Updating Cargo.toml to version $VERSION"
             sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
@@ -55,16 +53,12 @@ jobs:
             sed -i "s/^version = \".*\"/version = \"$VERSION\"/" pyproject.toml
           fi
           
-          # Commit the version bump so it's in the repo history
           git config --global user.name "DevOps Bot"
           git config --global user.email "devops-bot@akinus21.com"
-          # Use git add -A to safely stage only the files that exist and were modified
           git add -A
           git commit -m "Bump version to $VERSION [skip ci]" || true
-          # Use HEAD:main to safely push from the detached HEAD state
           git push origin HEAD:main || true
           
-          # Save for later steps and jobs
           echo "new_tag=$NEW_TAG" >> $GITHUB_OUTPUT
           echo "new_tag=$NEW_TAG" >> $GITHUB_ENV
           echo "version=$VERSION" >> $GITHUB_ENV
@@ -172,7 +166,21 @@ jobs:
           <<<END>>>
           EOF
           jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
-          RESPONSE=$(curl -s -X POST https://ollama.akinus21.com/api/generate -H "Content-Type: application/json" -d @/tmp/payload.json)
+
+          RESPONSE=""
+          for i in {1..5}; do
+            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
+              -H "Content-Type: application/json" \
+              -d @/tmp/payload.json)
+            
+            if echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
+              echo "Ollama call successful."
+              break
+            fi
+            echo "Ollama call failed or returned invalid JSON. Retry $i/5 in 10 seconds..."
+            sleep 10
+          done
+          
           echo "Raw Ollama API Response: $RESPONSE"
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
           cat ollama_raw_output.txt
@@ -195,14 +203,10 @@ jobs:
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           REPO_FULL: ${{ github.repository }}
-          # Explicitly pull the output from the prep_version step
           NEW_TAG: ${{ steps.prep_version.outputs.new_tag }}
         run: |
           echo "Build passed successfully! Preparing release..."
-          # Extract repo name for binary naming
           REPO_NAME=$(echo "$REPO_FULL" | awk -F'/' '{print $2}')
-          
-          # NEW_TAG is now explicitly passed via env
           echo "Using tag: $NEW_TAG"
 
           ARTIFACT_FILE="release-$NEW_TAG.zip"
@@ -210,32 +214,22 @@ jobs:
           
           if [ -f "Cargo.toml" ]; then
             echo "Collecting Rust binary from target/release..."
-            # Determine the binary name from Cargo.toml
             BINARY_NAME=$(grep -m1 '^name' Cargo.toml | awk -F'\"' '{print $2}')
             if [ -z "$BINARY_NAME" ]; then BINARY_NAME="$REPO_NAME"; fi
-            
-            # Copy the binary and rename it to exactly match the repo name so the formula finds it
             if [ -f "target/release/$BINARY_NAME" ]; then
               cp "target/release/$BINARY_NAME" "release_artifacts/$REPO_NAME"
             else
-              # Fallback if binary name detection failed
               find target/release -maxdepth 1 -type f ! -name "*.d" ! -name "*.rlib" ! -name "*.rmeta" ! -name "*.o" ! -name "*.a" ! -name "*.pdb" -exec cp {} release_artifacts/ \;
             fi
           elif [ -f "package.json" ]; then
-            echo "Collecting Node.js artifacts from dist/build..."
             [ -d "dist" ] && cp -r dist/* release_artifacts/
             [ -d "build" ] && cp -r build/* release_artifacts/
           elif [ -f "go.mod" ]; then
-            echo "Collecting Go binaries..."
-            # Go compiles to the root or bin directory
             find . -maxdepth 1 -type f ! -name "*.go" ! -name "*.mod" ! -name "*.sum" -exec cp {} release_artifacts/ \;
             [ -d "bin" ] && cp bin/* release_artifacts/ 2>/dev/null
           elif [ -f "CMakeLists.txt" ]; then
-            echo "Collecting C/C++ binaries from build/..."
             find build -type f -executable -exec cp {} release_artifacts/ \;
           elif [ -f "Makefile" ]; then
-            echo "Collecting Makefile binaries..."
-            # Assuming make puts binaries in current dir or bin/
             find . -maxdepth 1 -type f -executable -exec cp {} release_artifacts/ \;
             [ -d "bin" ] && cp bin/* release_artifacts/ 2>/dev/null
           fi
@@ -257,7 +251,21 @@ jobs:
           Commits: $COMMITS
           EOF
           jq -n --rawfile prompt /tmp/release_prompt.txt --arg model "minimax-m2.7:cloud" '{model: $model, prompt: $prompt, stream: false}' > /tmp/release_payload.json
-          RESPONSE=$(curl -s -X POST https://ollama.akinus21.com/api/generate -H "Content-Type: application/json" -d @/tmp/release_payload.json)
+
+          RESPONSE=""
+          for i in {1..5}; do
+            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
+              -H "Content-Type: application/json" \
+              -d @/tmp/release_payload.json)
+            
+            if echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
+              echo "Ollama release notes generation successful."
+              break
+            fi
+            echo "Ollama call failed. Retry $i/5 in 10 seconds..."
+            sleep 10
+          done
+          
           RELEASE_NOTES=$(echo "$RESPONSE" | jq -r '.response')
 
           RELEASE_PAYLOAD=$(jq -n --arg tag "$NEW_TAG" --arg body "$RELEASE_NOTES" '{tag_name: $tag, name: $tag, body: $body, target_commitish: "main", draft: false, prerelease: false}')
@@ -268,11 +276,9 @@ jobs:
             curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO_FULL/releases/$RELEASE_ID/assets?name=$ARTIFACT_FILE" -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/zip" --data-binary @$ARTIFACT_FILE
           fi
 
-          # Save variables for output and next job
           echo "artifact_name=$ARTIFACT_FILE" >> $GITHUB_ENV
           echo "artifact_name=$ARTIFACT_FILE" >> $GITHUB_OUTPUT
           
-          # Calculate SHA256 for Homebrew formula
           ARTIFACT_SHA=$(sha256sum $ARTIFACT_FILE | awk '{print $1}')
           echo "artifact_sha=$ARTIFACT_SHA" >> $GITHUB_OUTPUT
 
@@ -289,10 +295,7 @@ jobs:
           ARTIFACT_FILE: ${{ needs.release.outputs.artifact_name }}
           ARTIFACT_SHA: ${{ needs.release.outputs.artifact_sha }}
         run: |
-          # Wait a moment for the Forgejo API to index the newly created release
           sleep 10
-          
-          # Fetch the release by tag to get the asset download URL
           RELEASE_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/releases/tags/$NEW_TAG")
           ASSET_URL=$(echo "$RELEASE_JSON" | jq -r --arg name "$ARTIFACT_FILE" '.assets[]? | select(.name == $name) | .browser_download_url' | head -n 1)
           
@@ -302,12 +305,10 @@ jobs:
             exit 1
           fi
           
-          # Set up variables for formula generation
           echo "ASSET_URL=$ASSET_URL" >> $GITHUB_ENV
           echo "ASSET_SHA=$ARTIFACT_SHA" >> $GITHUB_ENV
           echo "VERSION=${NEW_TAG#v}" >> $GITHUB_ENV
           
-          # Extract repo name and CamelCase it for the Ruby class
           REPO_NAME=$(echo $REPO | awk -F'/' '{print $2}')
           echo "REPO_NAME=$REPO_NAME" >> $GITHUB_ENV
           CLASS_NAME=$(echo "$REPO_NAME" | sed -e 's/[._-]\([a-zA-Z0-9]\)/\u\1/g' -e 's/^./\u&/' -e 's/[^a-zA-Z0-9]//g')
