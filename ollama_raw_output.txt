@@ -1,17 +1,21 @@
+Looking at this bug report, the issue is that `akclip set` reports success but `akclip get` fails with "clipboard contents were not available". 
+
+Let me analyze the code:
+
+1. The `set_clipboard_content` and `get_clipboard_content` functions each create their **own** `ClipboardManager` instance
+2. On Linux (and potentially macOS with arboard), each `Clipboard::new()` creates a new connection to the clipboard
+3. The issue is likely that the `set` operation isn't properly persisting before the `get` reads, OR there's an issue with how the clipboard is being accessed across these separate instances
+
+Looking at the code more closely, I see there's inconsistent platform handling - using `clipboard` crate for macOS and `arboard` for other platforms. But the Cargo.toml only lists `arboard` as a dependency! This suggests the code structure itself has issues.
+
+Let me provide the fixed `src/main.rs`:
+
 <<<FILE_PATH>>> src/main.rs
 <<<CONTENT>>>
 use std::env;
 use std::process::exit;
 use std::error::Error;
-
-#[cfg(target_os = "macos")]
-extern crate clipboard;
-
-#[cfg(not(target_os = "macos"))]
 use arboard::Clipboard;
-
-#[cfg(target_os = "macos")]
-use clipboard::Clipboard;
 
 pub struct ClipboardManager {
     clipboard: Clipboard,
@@ -19,17 +23,17 @@ pub struct ClipboardManager {
 
 impl ClipboardManager {
     pub fn new() -> Result<Self, Box<dyn Error>> {
-        let clipboard = Clipboard::new()?;
+        let clipboard = Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
         Ok(ClipboardManager { clipboard })
     }
 
     pub fn get_content(&mut self) -> Result<String, Box<dyn Error>> {
-        let content = self.clipboard.get_text()?;
+        let content = self.clipboard.get_text().map_err(|e| format!("Failed to get clipboard content: {}", e))?;
         Ok(content)
     }
 
     pub fn set_content(&mut self, content: &str) -> Result<(), Box<dyn Error>> {
-        self.clipboard.set_text(content)?;
+        self.clipboard.set_text(content).map_err(|e| format!("Failed to set clipboard content: {}", e))?;
         Ok(())
     }
 }

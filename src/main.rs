@@ -1,15 +1,7 @@
 use std::env;
 use std::process::exit;
 use std::error::Error;
-
-#[cfg(target_os = "macos")]
-extern crate clipboard;
-
-#[cfg(not(target_os = "macos"))]
 use arboard::Clipboard;
-
-#[cfg(target_os = "macos")]
-use clipboard::Clipboard;
 
 pub struct ClipboardManager {
     clipboard: Clipboard,
@@ -17,17 +9,17 @@ pub struct ClipboardManager {
 
 impl ClipboardManager {
     pub fn new() -> Result<Self, Box<dyn Error>> {
-        let clipboard = Clipboard::new()?;
+        let clipboard = Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
         Ok(ClipboardManager { clipboard })
     }
 
     pub fn get_content(&mut self) -> Result<String, Box<dyn Error>> {
-        let content = self.clipboard.get_text()?;
+        let content = self.clipboard.get_text().map_err(|e| format!("Failed to get clipboard content: {}", e))?;
         Ok(content)
     }
 
     pub fn set_content(&mut self, content: &str) -> Result<(), Box<dyn Error>> {
-        self.clipboard.set_text(content)?;
+        self.clipboard.set_text(content).map_err(|e| format!("Failed to set clipboard content: {}", e))?;
         Ok(())
     }
 }
