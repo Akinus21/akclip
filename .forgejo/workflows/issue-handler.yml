@@ -49,6 +49,8 @@ jobs:
           echo "Calling Ollama..."
           RESPONSE=""
           RETRY_COUNT=0
+          # Disable errexit so a failed curl doesn't abort the step before retrying
+          set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "Calling Ollama (attempt $RETRY_COUNT)..."
@@ -66,6 +68,7 @@ jobs:
             echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
             sleep 30
           done
+          set -e
           
           echo "Raw Ollama API Response: $RESPONSE"
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
