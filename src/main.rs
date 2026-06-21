@@ -123,7 +123,10 @@ fn main() {
 
             let content = &args[2];
             match clipboard::set_clipboard_content(content) {
-                Ok(()) => println!("Clipboard set successfully"),
+                Ok(()) => {
+                    println!("Clipboard set successfully");
+                    exit(0);
+                }
                 Err(e) => {
                     eprintln!("Error setting clipboard: {}", e);
                     exit(1);
