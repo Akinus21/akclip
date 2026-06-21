@@ -84,7 +84,7 @@ jobs:
           ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
           LABEL=${{ steps.context.outputs.LABEL }}
           
-          # Write issue info to files immediately
+          # Write issue info to files
           cat << 'TITLEEOF' > /tmp/issue_title.txt
           $ISSUE_TITLE
           TITLEEOF
@@ -94,7 +94,7 @@ jobs:
           BODYEOF
           
           # Gather codebase context
-          CODEBASE_CONTEXT=$(find . -type f \
+          find . -type f \
             -not -path './.git/*' \
             -not -path './.forgejo/workflows/*' \
             -not -path './node_modules/*' \
@@ -102,59 +102,71 @@ jobs:
             -not -path './venv/*' \
             -not -name 'ollama_raw_output.txt' \
             -not -name '.ai_context.json' \
-            | head -n 30 | while read file; do
-              echo "--- File: $file ---"
-              cat "$file" 2>/dev/null || echo "[binary]"
-              echo
-            done)
-          echo "$CODEBASE_CONTEXT" > /tmp/codebase.txt
+            -exec head -n 50 {} \; 2>/dev/null | head -n 500 > /tmp/codebase.txt
           
-          if [ "$LABEL" == "bug" ]; then
-            cat << 'PROMPTEOF' > /tmp/prompt.txt
-You are analyzing a new bug report. Provide:
+          # Build prompt using Python for safe substitution
+          python3 << 'PYEOF'
+          import json
+          import os
+          
+          with open('/tmp/issue_title.txt', 'r') as f:
+              title = f.read().strip()
+          
+          with open('/tmp/issue_body.txt', 'r') as f:
+              body = f.read().strip()
+          
+          with open('/tmp/codebase.txt', 'r') as f:
+              codebase = f.read().strip()
+          
+          label = os.environ.get('LABEL', 'enhancement')
+          
+          if label == 'bug':
+              prompt = f"""You are analyzing a new bug report. Provide:
 1. Initial triage assessment
 2. Questions if you need clarification
 3. What you plan to investigate
 
 Issue Title:
-TITLE_PLACEHOLDER
+{title}
 
 Issue Description:
-BODY_PLACEHOLDER
+{body}
 
 Codebase Context:
-CODEBASE_PLACEHOLDER
-PROMPTEOF
-            sed -i "s/TITLE_PLACEHOLDER/$(cat /tmp/issue_title.txt)/" /tmp/prompt.txt
-            sed -i "s/BODY_PLACEHOLDER/$(cat /tmp/issue_body.txt)/" /tmp/prompt.txt
-            sed -i "s|CODEBASE_PLACEHOLDER|$(cat /tmp/codebase.txt)|" /tmp/prompt.txt
-          else
-            cat << 'PROMPTEOF' > /tmp/prompt.txt
-You are analyzing a new feature request. Provide:
+{codebase}
+
+<<<AI_STATE>>>{{"status": "investigating", "questions": [], "action": "analyzing code"}}
+<<<END>>>"""
+          else:
+              prompt = f"""You are analyzing a new feature request. Provide:
 1. Your understanding of the request
 2. Clarifying questions if needed
 3. Initial implementation approach
 
 Issue Title:
-TITLE_PLACEHOLDER
+{title}
 
 Issue Description:
-BODY_PLACEHOLDER
+{body}
 
 Codebase Context:
-CODEBASE_PLACEHOLDER
-PROMPTEOF
-            sed -i "s/TITLE_PLACEHOLDER/$(cat /tmp/issue_title.txt)/" /tmp/prompt.txt
-            sed -i "s/BODY_PLACEHOLDER/$(cat /tmp/issue_body.txt)/" /tmp/prompt.txt
-            sed -i "s|CODEBASE_PLACEHOLDER|$(cat /tmp/codebase.txt)|" /tmp/prompt.txt
-          fi
+{codebase}
 
-          # Build JSON payload
-          MODEL_JSON=$(jq -n --arg model "minimax-m2.7:cloud" '{model: $model}')
-          PROMPT_JSON=$(jq -n --rawfile prompt /tmp/prompt.txt '{prompt: $prompt, stream: false}')
-          echo "$(echo "$MODEL_JSON" | jq '. + '"$(cat /tmp/prompt.json)" | jq -c)")" > /tmp/payload.json
-          echo "MODEL: minimax-m2.7:cloud"
+<<<AI_STATE>>>{{"status": "investigating", "questions": [], "action": "analyzing requirements"}}
+<<<END>>>"""
           
+          payload = {
+              "model": "minimax-m2.7:cloud",
+              "prompt": prompt,
+              "stream": False
+          }
+          
+          with open('/tmp/payload.json', 'w') as f:
+              json.dump(payload, f)
+          
+          print("Prompt built successfully")
+          PYEOF
+
           echo "Calling Ollama with infinite retry..."
           RETRY_COUNT=0
           while true; do
@@ -302,7 +314,8 @@ PROMPTEOF
           ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
           COMMENT_AUTHOR="$COMMENT_AUTHOR"
           
-          CODEBASE_CONTEXT=$(find . -type f \
+          # Gather codebase
+          find . -type f \
             -not -path './.git/*' \
             -not -path './.forgejo/workflows/*' \
             -not -path './node_modules/*' \
@@ -310,32 +323,48 @@ PROMPTEOF
             -not -path './venv/*' \
             -not -name 'ollama_raw_output.txt' \
             -not -name '.ai_context.json' \
-            | head -n 30 | while read file; do
-              echo "--- File: $file ---"
-              cat "$file" 2>/dev/null || echo "[binary]"
-              echo
-            done)
-          echo "$CODEBASE_CONTEXT" > /tmp/codebase.txt
+            -exec head -n 50 {} \; 2>/dev/null | head -n 500 > /tmp/codebase.txt
           
-          cat << 'PROMPTEOF' > /tmp/prompt.txt
-You are an AI developer having a conversation through a GitHub issue.
+          # Build prompt using Python for safe substitution
+          python3 << 'PYEOF'
+          import json
+          import os
+          
+          with open('/tmp/issue_title.txt', 'r') as f:
+              title = f.read().strip()
+          
+          with open('/tmp/issue_body.txt', 'r') as f:
+              body = f.read().strip()
+          
+          with open('/tmp/conversation.txt', 'r') as f:
+              history = f.read().strip()
+          
+          with open('/tmp/comment_body.txt', 'r') as f:
+              comment = f.read().strip()
+          
+          with open('/tmp/codebase.txt', 'r') as f:
+              codebase = f.read().strip()
+          
+          author = os.environ.get('COMMENT_AUTHOR', 'user')
+          
+          prompt = f"""You are an AI developer having a conversation through a GitHub issue.
 
 === ISSUE DETAILS ===
 Title:
-TITLE_PLACEHOLDER
+{title}
 
 Description:
-BODY_PLACEHOLDER
+{body}
 
 === CONVERSATION HISTORY ===
-HISTORY_PLACEHOLDER
+{history}
 
 === NEW COMMENT ===
-AUTHOR_PLACEHOLDER said:
-COMMENT_PLACEHOLDER
+{author} said:
+{comment}
 
 === CODEBASE STATE ===
-CODEBASE_PLACEHOLDER
+{codebase}
 
 === TASK ===
 Respond to the new comment. Be helpful and conversational. Ask questions if needed.
@@ -345,18 +374,18 @@ If you include code changes, format as:
 file: path/to/file
 ```content
 code here
-<<<END>>><<<AI_STATE>>>{"status": "state_here", "questions": [], "action": "next_action"}
-<<<END>>>
-PROMPTEOF      sed -i "s/TITLE_PLACEHOLDER/$(cat /tmp/issue_title.txt)/" /tmp/prompt.txt
-      sed -i "s/BODY_PLACEHOLDER/$(cat /tmp/issue_body.txt)/" /tmp/prompt.txt
-      sed -i "s|HISTORY_PLACEHOLDER|$(cat /tmp/conversation.txt)|" /tmp/prompt.txt
-      sed -i "s/AUTHOR_PLACEHOLDER/$COMMENT_AUTHOR/" /tmp/prompt.txt
-      sed -i "s/COMMENT_PLACEHOLDER/$(cat /tmp/comment_body.txt)/" /tmp/prompt.txt
-      sed -i "s|CODEBASE_PLACEHOLDER|$(cat /tmp/codebase.txt)|" /tmp/prompt.txt
-
-      jq -n --rawfile prompt /tmp/prompt.txt \
-        --arg model "minimax-m2.7:cloud" \
-        '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
+<<<END>>><<<AI_STATE>>>{{"status": "investigating", "questions": [], "action": "next_action"}}
+<<<END>>>"""      payload = {
+          "model": "minimax-m2.7:cloud",
+          "prompt": prompt,
+          "stream": False
+      }
+      
+      with open('/tmp/payload.json', 'w') as f:
+          json.dump(payload, f)
+      
+      print("Prompt built successfully")
+      PYEOF
 
       echo "Calling Ollama with infinite retry..."
       RETRY_COUNT=0
