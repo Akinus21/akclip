@@ -1,28 +1,189 @@
-Looking at the bug report, the issue is that `akclip set` reports success but `akclip get` cannot retrieve the content. The problem is likely related to how the `Clipboard` is being used on Linux - each operation creates a new `ClipboardManager` with its own `Clipboard` instance, which may not properly synchronize with the clipboard server.
 
-Let me provide the fix:
+
+Looking at the bug report, I can see the issue: `akclip` uses the `arboard` crate directly, but `arboard` doesn't work properly over SSH tunnels or in certain Wayland configurations. The solution is to use the native clipboard commands (`wl-copy`/`wl-paste` on Linux, `pbcopy`/`pbpaste` on macOS, etc.) via `std::process::Command`.
+
+Let me first check the current project structure:
+<<<FILE_PATH>>> src/clipboard/mod.rs
+<<<CONTENT>>>
+// AKClip - Platform-specific clipboard implementations
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+pub use macos::{get_clipboard_content, set_clipboard_content};
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+pub use linux::{get_clipboard_content, set_clipboard_content};
+
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "windows")]
+pub use windows::{get_clipboard_content, set_clipboard_content};
+<<<END>>>
+
+<<<FILE_PATH>>> src/clipboard/linux.rs
+<<<CONTENT>>>
+// Linux clipboard implementation using native tools
+
+use std::process::Command;
+use std::error::Error;
+
+/// Get clipboard content using wl-paste (Wayland) or xclip (X11)
+pub fn get_clipboard_content() -> Result<String, Box<dyn Error>> {
+    // Try Wayland first (wl-paste)
+    if let Ok(output) = Command::new("wl-paste").arg("--no-newline").output() {
+        if output.status.success() {
+            return String::from_utf8(output.stdout)
+                .map_err(|e| format!("Failed to parse clipboard as UTF-8: {}", e).into());
+        }
+    }
+
+    // Try xclip as fallback
+    if let Ok(output) = Command::new("xclip")
+        .args(["-selection", "clipboard", "-o"])
+        .output()
+    {
+        if output.status.success() {
+            return String::from_utf8(output.stdout)
+                .map_err(|e| format!("Failed to parse clipboard as UTF-8: {}", e).into());
+        }
+    }
+
+    Err("Failed to get clipboard content: clipboard is empty or not available".into())
+}
+
+/// Set clipboard content using wl-copy (Wayland) or xclip (X11)
+pub fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
+    // Try Wayland first (wl-copy)
+    if let Ok(output) = Command::new("wl-copy")
+        .arg(content)
+        .output()
+    {
+        if output.status.success() {
+            return Ok(());
+        }
+    }
+
+    // Try xclip as fallback
+    if let Ok(mut child) = Command::new("xclip")
+        .args(["-selection", "clipboard"])
+        .stdin(Command::Stdin::piped())
+        .spawn()
+    {
+        use std::io::Write;
+        if let Some(ref mut stdin) = child.stdin {
+            stdin.write_all(content.as_bytes())?;
+        }
+        if child.wait()?.success() {
+            return Ok(());
+        }
+    }
+
+    Err("Failed to set clipboard content: no suitable clipboard tool found".into())
+}
+<<<END>>>
+
+<<<FILE_PATH>>> src/clipboard/macos.rs
+<<<CONTENT>>>
+// macOS clipboard implementation using native pbpaste/pbcopy commands
+
+use std::process::Command;
+use std::error::Error;
+
+/// Get clipboard content using pbpaste
+pub fn get_clipboard_content() -> Result<String, Box<dyn Error>> {
+    let output = Command::new("pbpaste")
+        .output()
+        .map_err(|e| format!("Failed to execute pbpaste: {}", e))?;
+
+    if !output.status.success() {
+        return Err("Failed to get clipboard content: pbpaste failed".into());
+    }
+
+    String::from_utf8(output.stdout)
+        .map_err(|e| format!("Failed to parse clipboard as UTF-8: {}", e).into())
+}
+
+/// Set clipboard content using pbcopy
+pub fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
+    let mut child = Command::new("pbcopy")
+        .stdin(Command::Stdin::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to execute pbcopy: {}", e))?;
+
+    use std::io::Write;
+    if let Some(ref mut stdin) = child.stdin {
+        stdin.write_all(content.as_bytes())
+            .map_err(|e| format!("Failed to write to pbcopy: {}", e))?;
+    }
+
+    let status = child.wait()
+        .map_err(|e| format!("Failed to wait for pbcopy: {}", e))?;
+
+    if !status.success() {
+        return Err("Failed to set clipboard content: pbcopy failed".into());
+    }
+
+    Ok(())
+}
+<<<END>>>
+
+<<<FILE_PATH>>> src/clipboard/windows.rs
+<<<CONTENT>>>
+// Windows clipboard implementation using PowerShell
+
+use std::process::Command;
+use std::error::Error;
+
+/// Get clipboard content using PowerShell Get-Clipboard
+pub fn get_clipboard_content() -> Result<String, Box<dyn Error>> {
+    let output = Command::new("powershell")
+        .args(["-Command", "Get-Clipboard -Raw"])
+        .output()
+        .map_err(|e| format!("Failed to execute PowerShell: {}", e))?;
+
+    if !output.status.success() {
+        return Err("Failed to get clipboard content: Get-Clipboard failed".into());
+    }
+
+    let text = String::from_utf8(output.stdout)
+        .map_err(|e| format!("Failed to parse clipboard as UTF-8: {}", e))?;
+
+    // Get-Clipboard returns empty string if clipboard is empty, which is not an error
+    // But we should check if it actually contains something meaningful
+    if text.trim().is_empty() {
+        return Err("Failed to get clipboard content: clipboard is empty".into());
+    }
+
+    Ok(text)
+}
+
+/// Set clipboard content using PowerShell Set-Clipboard
+pub fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
+    let output = Command::new("powershell")
+        .args(["-Command", &format!("Set-Clipboard -Value '{}'", content.replace("'", "''"))])
+        .output()
+        .map_err(|e| format!("Failed to execute PowerShell: {}", e))?;
+
+    if !output.status.success() {
+        return Err("Failed to set clipboard content: Set-Clipboard failed".into());
+    }
+
+    Ok(())
+}
+<<<END>>>
+
 <<<FILE_PATH>>> src/main.rs
 <<<CONTENT>>>
 use std::env;
 use std::process::exit;
-use std::error::Error;
-use arboard::Clipboard;
 
-fn get_clipboard_content() -> Result<String, Box<dyn Error>> {
-    let mut clipboard = Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
-    match clipboard.get_text() {
-        Ok(text) => Ok(text),
-        Err(e) => Err(format!("Failed to get clipboard content: {}", e).into())
-    }
-}
-
-fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
-    let mut clipboard = Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
-    match clipboard.set_text(content) {
-        Ok(()) => Ok(()),
-        Err(e) => Err(format!("Failed to set clipboard content: {}", e).into())
-    }
-}
+mod clipboard;
 
 fn read_env_var(name: &str) -> Option<String> {
     env::var(name).ok()
@@ -73,7 +234,7 @@ Environment Variables:
 
 Platform-Specific Details:
     macOS: Uses native pbpaste and pbcopy commands
-    Linux: Supports xclip or wl-copy (Wayland)
+    Linux: Supports wl-copy/wl-paste (Wayland) or xclip (X11)
     Windows: Uses PowerShell commands for clipboard operations
 
 For more information, visit: https://github.com/Akinus21/akclip
@@ -102,7 +263,20 @@ fn main() {
             print_version();
         }
         "get" => {
-            match get_clipboard_content() {
+            // Check for custom get command
+            if let Some(cmd) = read_env_var("AKCLIP_GET_CMD") {
+                match std::process::Command::new(&cmd).output() {
+                    Ok(output) => {
+                        if output.status.success() {
+                            print!("{}", String::from_utf8_lossy(&output.stdout));
+                            exit(0);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+
+            match clipboard::get_clipboard_content() {
                 Ok(content) => println!("{}", content),
                 Err(e) => {
                     eprintln!("Error reading clipboard: {}", e);
@@ -115,8 +289,22 @@ fn main() {
                 eprintln!("Usage: akclip set <content>");
                 exit(1);
             }
+
+            // Check for custom set command
+            if let Some(cmd) = read_env_var("AKCLIP_SET_CMD") {
+                match std::process::Command::new(&cmd).arg(&args[2]).output() {
+                    Ok(output) => {
+                        if output.status.success() {
+                            println!("Clipboard set successfully");
+                            exit(0);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+
             let content = &args[2];
-            match set_clipboard_content(content) {
+            match clipboard::set_clipboard_content(content) {
                 Ok(()) => println!("Clipboard set successfully"),
                 Err(e) => {
                     eprintln!("Error setting clipboard: {}", e);
@@ -130,4 +318,26 @@ fn main() {
         }
     }
 }
+<<<END>>>
+
+<<<FILE_PATH>>> Cargo.toml
+<<<CONTENT>>>
+[package]
+name = "akclip"
+version = "0.0.19"
+authors = ["Akinus21 <your.email@example.com>"]
+edition = "2021"
+
+[dependencies]
+# Light, zero-dependency logging framework standard for Rust CLIs
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+# Optimizes the compiled binary size and speed for production homebrew tap delivery
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
 <<<END>>>
