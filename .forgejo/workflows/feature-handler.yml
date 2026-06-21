@@ -10,6 +10,9 @@ jobs:
   process-feature:
     if: contains(github.event.issue.labels.*.name, 'enhancement')
     runs-on: ubuntu-latest
+    container:
+      image: forge.akinus21.com/akinus/rust-ci:latest
+      options: --privileged
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
