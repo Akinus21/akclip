@@ -4,13 +4,11 @@ run-name: "Bug #${{ github.event.issue.number }}: ${{ github.event.issue.title }
 
 on:
   issues:
-    types: [opened, labeled]
+    types: [opened, labeled, unlabeled, reopened, edited]
 
 jobs:
   process-bug:
-    if: |
-      (github.event.action == 'opened' && contains(github.event.issue.labels.*.name, 'bug')) ||
-      (github.event.action == 'labeled' && github.event.label.name == 'bug')
+    if: contains(github.event.issue.labels.*.name, 'bug')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -21,7 +19,7 @@ jobs:
 
       - name: Create Fix Branch
         run: |
-          git checkout -b fix/issue-${{ github.event.issue.number }}
+          git checkout -b fix/issue-${{ github.event.issue.number }} || git checkout fix/issue-${{ github.event.issue.number }}
 
       - name: Fix Bug with Ollama
         env:
@@ -30,7 +28,6 @@ jobs:
         run: |
           CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
           
-          # Safely build the prompt using bash variables without heredoc quoting issues
           PROMPT="You are a senior developer. A bug was reported:
           Title: $ISSUE_TITLE
           Description: $ISSUE_BODY
@@ -46,7 +43,6 @@ jobs:
           your code here
           <<<END>>>"
 
-          # Use jq --arg to safely inject the prompt string into JSON
           jq -n --arg prompt "$PROMPT" --arg model "minimax-m2.7:cloud" \
             '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
 
