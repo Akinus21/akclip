@@ -1,14 +1,14 @@
 name: AI Feature Handler
 
+run-name: "Feature #${{ github.event.issue.number }}: ${{ github.event.issue.title }}"
+
 on:
   issues:
-    types: [opened, labeled]
+    types: [opened, labeled, unlabeled, reopened, edited]
 
 jobs:
   process-feature:
-    if: |
-      (github.event.action == 'opened' && contains(github.event.issue.labels.*.name, 'enhancement')) ||
-      (github.event.action == 'labeled' && github.event.label.name == 'enhancement')
+    if: contains(github.event.issue.labels.*.name, 'enhancement')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -19,7 +19,7 @@ jobs:
 
       - name: Create Feature Branch
         run: |
-          git checkout -b feature/issue-${{ github.event.issue.number }}
+          git checkout -b feature/issue-${{ github.event.issue.number }} || git checkout feature/issue-${{ github.event.issue.number }}
 
       - name: Implement Feature with Ollama
         env:
@@ -28,22 +28,22 @@ jobs:
         run: |
           CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
           
-          cat > /tmp/prompt.txt << EOF
-          You are a senior developer. Implement the following feature request:
+          PROMPT="You are a senior developer. Implement the following feature request:
           Title: $ISSUE_TITLE
           Description: $ISSUE_BODY
+
           Here is some context from the current codebase:
           $CODEBASE_CONTEXT
+
           Instructions:
           Write complete, production-ready code to implement this feature. Do not modify anything under .forgejo/workflows.
           Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:
           <<<FILE_PATH>>> path/to/file.ext
           <<<CONTENT>>>
           your code here
-          <<<END>>>
-          EOF
+          <<<END>>>"
 
-          jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" \
+          jq -n --arg prompt "$PROMPT" --arg model "minimax-m2.7:cloud" \
             '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
 
           echo "Calling Ollama..."
