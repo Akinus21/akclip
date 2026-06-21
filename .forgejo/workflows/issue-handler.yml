@@ -1,5 +1,6 @@
-# bug-handler.yml
 name: AI Bug Handler
+
+run-name: "Bug #${{ github.event.issue.number }}: ${{ github.event.issue.title }}"
 
 on:
   issues:
@@ -29,7 +30,7 @@ jobs:
         run: |
           CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
           
-          cat > /tmp/prompt.txt << EOF
+          cat > /tmp/prompt.txt << 'EOF'
           You are a senior developer. A bug was reported:
           Title: $ISSUE_TITLE
           Description: $ISSUE_BODY
@@ -49,17 +50,23 @@ jobs:
 
           echo "Calling Ollama..."
           RESPONSE=""
-          for i in {1..5}; do
+          RETRY_COUNT=0
+          while true; do
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            echo "Calling Ollama (attempt $RETRY_COUNT)..."
+            
             RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
               -H "Content-Type: application/json" \
-              -d @/tmp/payload.json)
+              -d @/tmp/payload.json 2>&1)
+            CURL_RC=$?
             
-            if echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama call successful."
+            if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
+              echo "Ollama call successful on attempt $RETRY_COUNT."
               break
             fi
-            echo "Ollama call failed or returned invalid JSON. Retry $i/5 in 10 seconds..."
-            sleep 10
+            
+            echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
+            sleep 30
           done
           
           echo "Raw Ollama API Response: $RESPONSE"
