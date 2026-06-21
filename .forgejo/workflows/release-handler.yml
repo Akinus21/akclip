@@ -12,7 +12,6 @@ jobs:
     container:
       image: forge.akinus21.com/akinus/rust-ci:latest
       options: --privileged
-      pull: always
     outputs:
       build_status: ${{ steps.set_status.outputs.build_status }}
       new_tag: ${{ steps.prep_version.outputs.new_tag }}
