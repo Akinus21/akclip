@@ -7,12 +7,11 @@ on:
 
 jobs:
   release:
-    # Skip runs triggered by this workflow's own version-bump commits,
-    # so the bot's "git push origin HEAD:main" doesn't re-trigger the cascade.
-    # Forgejo does NOT honor [skip ci] (GitHub Actions only), so we
-    # use a unique marker the job-level condition can detect.
     if: ${{ !contains(github.event.head_commit.message, '[release-bot-skip]') }}
     runs-on: ubuntu-latest
+    container:
+      image: forge.akinus21.com/akinus/rust-ci:latest
+      options: --privileged
     outputs:
       build_status: ${{ steps.set_status.outputs.build_status }}
       new_tag: ${{ steps.prep_version.outputs.new_tag }}
@@ -60,7 +59,6 @@ jobs:
           git config --global user.name "DevOps Bot"
           git config --global user.email "devops-bot@akinus21.com"
           git add -A
-          # Use the marker the job-level if: condition checks for.
           git commit -m "Bump version to $VERSION [release-bot-skip]" || true
           git push origin HEAD:main || true
           
@@ -70,21 +68,14 @@ jobs:
 
       - name: Run Build / Tests
         id: build
-        # Allow the step to fail without aborting the job — we check BUILD_STATUS
-        # afterwards and branch to AI fix if needed.
         continue-on-error: true
-        # Give Rust (and other builds) up to 30 minutes before killing the step.
         timeout-minutes: 30
         run: |
           echo "Detecting project type and running build/tests for Release..."
           BUILD_STATUS="failure"
           
           if [ -f "Cargo.toml" ]; then
-            echo "Rust project detected. Installing Rust..."
-            # Install rustup first (needed for the cache action), then use the
-            # cache action to restore/save the toolchain + target dir.
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-            source "$HOME/.cargo/env"
+            echo "Rust project detected."
             cargo build --release 2>&1 | tee build_output.log
             BUILD_RC=${PIPESTATUS[0]}
             cargo test 2>&1 | tee -a build_output.log
@@ -102,7 +93,7 @@ jobs:
           elif [ -f "go.mod" ]; then
             echo "Go project detected. Installing Go..."
             wget -q https://go.dev/dl/go1.22.2.linux-amd64.tar.gz
-            sudo tar -C /usr/local -xzf go1.22.2.linux-amd64.tar.gz
+            tar -C /usr/local -xzf go1.22.2.linux-amd64.tar.gz
             export PATH=$PATH:/usr/local/go/bin
             go build ./... 2>&1 | tee build_output.log
             BUILD_RC=${PIPESTATUS[0]}
@@ -112,7 +103,7 @@ jobs:
 
           elif [ -f "CMakeLists.txt" ] || find . -name "*.cpp" -o -name "*.c" | grep -q .; then
             echo "C/C++ project detected. Installing build tools..."
-            sudo apt-get update && sudo apt-get install -y build-essential cmake > /dev/null 2>&1
+            apt-get update && apt-get install -y build-essential cmake > /dev/null 2>&1
             if [ -f "CMakeLists.txt" ]; then
               mkdir -p build && cd build
               cmake .. 2>&1 | tee ../build_output.log
@@ -144,7 +135,7 @@ jobs:
 
           elif [ -f "Makefile" ]; then
             echo "Makefile detected. Installing build-essential..."
-            sudo apt-get update && sudo apt-get install -y build-essential > /dev/null 2>&1
+            apt-get update && apt-get install -y build-essential > /dev/null 2>&1
             make 2>&1 | tee build_output.log
             BUILD_RC=${PIPESTATUS[0]}
             make test 2>&1 | tee -a build_output.log
@@ -170,8 +161,6 @@ jobs:
           ERROR_LOGS=$(cat build_output.log)
           CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name 'build_output.log' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
 
-          # Assemble the prompt inside jq with --arg so variables are expanded by
-          # the shell BEFORE jq builds the JSON, and are safely JSON-escaped.
           jq -n --arg model "minimax-m2.7:cloud" \
                 --arg logs  "$ERROR_LOGS" \
                 --arg ctx   "$CODEBASE_CONTEXT" \
@@ -189,8 +178,6 @@ jobs:
 
           RESPONSE=""
           RETRY_COUNT=0
-          # Disable errexit around the retry loop so curl --fail's exit code 22
-          # is captured instead of aborting the step before the loop retries.
           set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
@@ -274,9 +261,6 @@ jobs:
           fi
           echo "Created $ARTIFACT_FILE"
 
-          # Compute the previous tag IN THIS STEP. $LATEST_TAG from prep_version
-          # was a local var there and NOT carried here — it expanded to empty,
-          # so git log ..HEAD == HEAD..HEAD == zero commits.
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
           if [ -n "$PREV_TAG" ]; then
             echo "Previous release tag: $PREV_TAG"
@@ -291,7 +275,6 @@ jobs:
           echo "Commits to summarize:"
           echo "$COMMITS"
 
-          # Build the prompt inside jq with --arg (no heredoc).
           jq -n --arg model "minimax-m2.7:cloud" \
                 --arg version "$NEW_TAG" \
                 --arg commits "$COMMITS" \
