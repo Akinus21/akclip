@@ -157,20 +157,24 @@ jobs:
           echo "Main branch build failed. Sending logs to Ollama for fixing..."
           ERROR_LOGS=$(cat build_output.log)
           CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name 'build_output.log' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
-          cat > /tmp/prompt.txt << EOF
-          You are a senior developer. The build on the main branch failed with this output:
-          $ERROR_LOGS
-          Here is the current codebase context:
-          $CODEBASE_CONTEXT
-          Instructions:
-          Fix the code so the build passes. Do not modify anything under .forgejo/workflows.
-          Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:
-          <<<FILE_PATH>>> path/to/file.ext
-          <<<CONTENT>>>
-          your code here
-          <<<END>>>
-          EOF
-          jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
+
+          # FIX #2: assemble the prompt inside jq with --arg so the variables
+          # are expanded by the shell BEFORE jq builds the JSON, and are
+          # safely JSON-escaped. No heredoc (avoids the indented-EOF trap).
+          jq -n --arg model "minimax-m2.7:cloud" \
+                --arg logs  "$ERROR_LOGS" \
+                --arg ctx   "$CODEBASE_CONTEXT" \
+            '{model:$model, stream:false,
+              prompt:("You are a senior developer. The build on the main branch failed with this output:\n"
+                     +$logs+"\n\n"
+                     +"Here is the current codebase context:\n"+$ctx+"\n\n"
+                     +"Instructions:\n"
+                     +"Fix the code so the build passes. Do not modify anything under .forgejo/workflows.\n"
+                     +"Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:\n"
+                     +"<<<FILE_PATH>>> path/to/file.ext\n"
+                     +"<<<CONTENT>>>\n"
+                     +"your code here\n"
+                     +"<<<END>>>")}' > /tmp/payload.json
 
           RESPONSE=""
           RETRY_COUNT=0
@@ -260,13 +264,51 @@ jobs:
           fi
           echo "Created $ARTIFACT_FILE"
 
-          COMMITS=$(git log --pretty=format:"%s" $LATEST_TAG..HEAD 2>/dev/null || git log --pretty=format:"%s")
-          cat > /tmp/release_prompt.txt << EOF
-          You are a release manager. Summarize the following git commit messages into a concise, user-friendly release note. 
-          Use bullet points. Do not include AI commit metadata, just the features and fixes.
-          Commits: $COMMITS
-          EOF
-          jq -n --rawfile prompt /tmp/release_prompt.txt --arg model "minimax-m2.7:cloud" '{model: $model, prompt: $prompt, stream: false}' > /tmp/release_payload.json
+          # FIX #4: compute the previous tag IN THIS STEP. The old code used
+          # $LATEST_TAG, which was a local var in the prep_version step and was
+          # NOT carried into this step, so it expanded to empty and
+          # `git log ..HEAD` == `git log HEAD..HEAD` == empty commit set,
+          # which is why Ollama received "Commits:" with nothing after it.
+          # HEAD here is the bump commit; HEAD^ is the real previous state.
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          if [ -n "$PREV_TAG" ]; then
+            echo "Previous release tag: $PREV_TAG"
+            COMMITS=$(git log --pretty=format:"- %s" "$PREV_TAG"..HEAD)
+          else
+            echo "No previous tag found; using last 20 commits."
+            COMMITS=$(git log --pretty=format:"- %s" -n 20)
+          fi
+          if [ -z "$COMMITS" ]; then
+            COMMITS="- (no conventional commits found in range)"
+          fi
+          echo "Commits to summarize:"
+          echo "$COMMITS"
+
+          # FIX #4: build the prompt inside jq with --arg (no heredoc, so the
+          # indented-EOF trap can't swallow the rest of the script; and the
+          # commit list is guaranteed to reach Ollama). Prompt is also
+          # hardened so Ollama cannot reply with conversational filler.
+          jq -n --arg model "minimax-m2.7:cloud" \
+                --arg version "$NEW_TAG" \
+                --arg commits "$COMMITS" \
+            '{model:$model, stream:false,
+              prompt:("You are a release-notes writer for version "+$version+".\n"
+                     +"Below are the git commits since the last release:\n"
+                     +$commits+"\n\n"
+                     +"Write the release description for this version. Rules:\n"
+                     +"- Start directly with the content. Do NOT write any greeting, preamble, "
+                     +"or meta-commentary like 'I would be happy to help' or 'please paste'.\n"
+                     +"- First line must be the heading: ## What is new in "+$version+"\n"
+                     +"- Group items under ### Features, ### Fixes, ### Other as applicable; "
+                     +"omit a group entirely if it has no items.\n"
+                     +"- One bullet per commit, rewritten in user-friendly language that states "
+                     +"the benefit, not the internal change. Drop pure-chore commits "
+                     +"(merge commits, 'fmt', 'ci', 'Bump version').\n"
+                     +"- Keep it concise: under 300 words total.\n"
+                     +"- Plain text + markdown only. No code blocks. No trailing notes.")}' > /tmp/release_payload.json
+
+          echo "Release-note payload built:"
+          jq '.prompt' /tmp/release_payload.json
 
           RESPONSE=""
           RETRY_COUNT=0
@@ -292,6 +334,9 @@ jobs:
           set -e
           
           RELEASE_NOTES=$(echo "$RESPONSE" | jq -r '.response')
+          echo "=== Generated release notes ==="
+          echo "$RELEASE_NOTES"
+          echo "==============================="
 
           RELEASE_PAYLOAD=$(jq -n --arg tag "$NEW_TAG" --arg body "$RELEASE_NOTES" '{tag_name: $tag, name: $tag, body: $body, target_commitish: "main", draft: false, prerelease: false}')
           CREATE_RESPONSE=$(curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO_FULL/releases" -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/json" -d "$RELEASE_PAYLOAD")
