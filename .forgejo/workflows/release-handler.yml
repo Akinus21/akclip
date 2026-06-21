@@ -390,7 +390,7 @@ jobs:
       - name: Checkout Brew Tap Repo
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.FORGEGEJOBOT_TOKEN }}
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
           repository: akinus/homebrew-akinus21-forge
 
       - name: Generate Formula
