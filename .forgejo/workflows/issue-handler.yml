@@ -30,22 +30,24 @@ jobs:
         run: |
           CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
           
-          cat > /tmp/prompt.txt << 'EOF'
-          You are a senior developer. A bug was reported:
+          # Safely build the prompt using bash variables without heredoc quoting issues
+          PROMPT="You are a senior developer. A bug was reported:
           Title: $ISSUE_TITLE
           Description: $ISSUE_BODY
+
           Here is some context from the current codebase:
           $CODEBASE_CONTEXT
+
           Instructions:
           Find the root cause and fix the bug. Write complete, production-ready code. Do not modify anything under .forgejo/workflows.
           Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:
           <<<FILE_PATH>>> path/to/file.ext
           <<<CONTENT>>>
           your code here
-          <<<END>>>
-          EOF
+          <<<END>>>"
 
-          jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" \
+          # Use jq --arg to safely inject the prompt string into JSON
+          jq -n --arg prompt "$PROMPT" --arg model "minimax-m2.7:cloud" \
             '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
 
           echo "Calling Ollama..."
