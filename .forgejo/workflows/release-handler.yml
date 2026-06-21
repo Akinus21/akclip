@@ -264,12 +264,9 @@ jobs:
           fi
           echo "Created $ARTIFACT_FILE"
 
-          # FIX #4: compute the previous tag IN THIS STEP. The old code used
-          # $LATEST_TAG, which was a local var in the prep_version step and was
-          # NOT carried into this step, so it expanded to empty and
-          # `git log ..HEAD` == `git log HEAD..HEAD` == empty commit set,
-          # which is why Ollama received "Commits:" with nothing after it.
-          # HEAD here is the bump commit; HEAD^ is the real previous state.
+          # Compute the previous tag IN THIS STEP. The old code used $LATEST_TAG,
+          # which was a local var in prep_version and was NOT carried here, so it
+          # expanded to empty and git log ..HEAD == HEAD..HEAD == empty commit set.
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
           if [ -n "$PREV_TAG" ]; then
             echo "Previous release tag: $PREV_TAG"
@@ -284,10 +281,10 @@ jobs:
           echo "Commits to summarize:"
           echo "$COMMITS"
 
-          # FIX #4: build the prompt inside jq with --arg (no heredoc, so the
-          # indented-EOF trap can't swallow the rest of the script; and the
-          # commit list is guaranteed to reach Ollama). Prompt is also
-          # hardened so Ollama cannot reply with conversational filler.
+          # Build the prompt inside jq with --arg (no heredoc). NOTE: the jq
+          # program is wrapped in bash SINGLE quotes, so the prompt text must
+          # NOT contain single quotes/apostrophes or they terminate the bash
+          # string and break jq. Rephrased the anti-filler examples accordingly.
           jq -n --arg model "minimax-m2.7:cloud" \
                 --arg version "$NEW_TAG" \
                 --arg commits "$COMMITS" \
@@ -297,13 +294,13 @@ jobs:
                      +$commits+"\n\n"
                      +"Write the release description for this version. Rules:\n"
                      +"- Start directly with the content. Do NOT write any greeting, preamble, "
-                     +"or meta-commentary like 'I would be happy to help' or 'please paste'.\n"
+                     +"or meta-commentary such as I would be happy to help or please paste the messages.\n"
                      +"- First line must be the heading: ## What is new in "+$version+"\n"
                      +"- Group items under ### Features, ### Fixes, ### Other as applicable; "
                      +"omit a group entirely if it has no items.\n"
                      +"- One bullet per commit, rewritten in user-friendly language that states "
                      +"the benefit, not the internal change. Drop pure-chore commits "
-                     +"(merge commits, 'fmt', 'ci', 'Bump version').\n"
+                     +"(merge commits, fmt, ci, Bump version).\n"
                      +"- Keep it concise: under 300 words total.\n"
                      +"- Plain text + markdown only. No code blocks. No trailing notes.")}' > /tmp/release_payload.json
 
@@ -312,7 +309,6 @@ jobs:
 
           RESPONSE=""
           RETRY_COUNT=0
-          # FIX #3: same set +e/set -e guard around the release-notes retry loop.
           set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
