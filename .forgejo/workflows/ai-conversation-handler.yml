@@ -24,6 +24,10 @@ jobs:
         github.event.action == 'reopened'
       )
     runs-on: ubuntu-latest
+    outputs:
+      branch_name: ${{ steps.context.outputs.BRANCH_NAME }}
+      issue_num: ${{ steps.context.outputs.ISSUE_NUM }}
+      label: ${{ steps.context.outputs.LABEL }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -35,8 +39,6 @@ jobs:
         id: context
         run: |
           ISSUE_NUM=${{ github.event.issue.number }}
-          ISSUE_TITLE="${{ github.event.issue.title }}"
-          ISSUE_BODY="${{ github.event.issue.body }}"
           
           # Determine label type
           IS_BUG=$(echo '${{ toJson(github.event.issue.labels.*.name) }}' | jq -e '. | map(select(. == "bug")) | length > 0' && echo "yes" || echo "no")
@@ -53,8 +55,6 @@ jobs:
           echo "BRANCH_NAME=$BRANCH_NAME" >> $GITHUB_OUTPUT
           echo "LABEL=$LABEL" >> $GITHUB_OUTPUT
           echo "ISSUE_NUM=$ISSUE_NUM" >> $GITHUB_OUTPUT
-          echo "ISSUE_TITLE=$ISSUE_TITLE" >> $GITHUB_ENV
-          echo "ISSUE_BODY=$ISSUE_BODY" >> $GITHUB_ENV
 
       - name: Create or update branch
         run: |
@@ -75,9 +75,9 @@ jobs:
           ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
           
           # Create conversation state file
-          cat > .ai_context.json << 'EOF'
+          cat > .ai_context.json << EOF
           {
-            "issue_number": ISSUE_NUM,
+            "issue_number": $ISSUE_NUM,
             "status": "investigating",
             "conversation": [],
             "ai_has_branch": true,
@@ -85,9 +85,6 @@ jobs:
             "pending_questions": []
           }
           EOF
-          
-          # Create initial AI state comment on issue (hidden marker)
-          STATE_COMMENT='<!-- AI_STATE_START {"status": "investigating", "conversation_id": "'$(date +%s)'"} AI_STATE_END -->'
           
           echo "Initialized AI conversation state"
 
@@ -98,11 +95,27 @@ jobs:
           ISSUE_NUM: ${{ steps.context.outputs.ISSUE_NUM }}
           LABEL: ${{ steps.context.outputs.LABEL }}
         run: |
+          # Write variables to files to avoid escaping issues
+          echo "$ISSUE_TITLE" > /tmp/issue_title.txt
+          echo "$ISSUE_BODY" > /tmp/issue_body.txt
+          
           ISSUE_NUM=$ISSUE_NUM
           LABEL=$LABEL
           
           # Gather codebase context
-          CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name '.ai_context.json' | head -n 30 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
+          CODEBASE_CONTEXT=$(find . -type f \
+            -not -path './.git/*' \
+            -not -path './.forgejo/workflows/*' \
+            -not -path './node_modules/*' \
+            -not -path './target/*' \
+            -not -path './venv/*' \
+            -not -name 'ollama_raw_output.txt' \
+            -not -name '.ai_context.json' \
+            | head -n 30 | while read file; do
+              echo "--- File: $file ---"
+              cat "$file" 2>/dev/null || echo "[binary file]"
+              echo
+            done)
           
           if [ "$LABEL" == "bug" ]; then
             PROMPT_TYPE="bug report"
@@ -122,28 +135,35 @@ Be conversational but professional. Ask specific questions if needed."
 Be conversational. Ask questions to ensure you understand the requirements fully."
           fi
           
-          cat > /tmp/prompt.txt << EOF
-          You are an AI developer assistant having a conversation with a user through a GitHub issue.
+          # Build prompt using heredoc with files
+          cat > /tmp/prompt.txt << 'EOF'
+You are an AI developer assistant having a conversation with a user through a GitHub issue.
 
-          === $PROMPT_TYPE ===
-          Title: $ISSUE_TITLE
-          Description: $ISSUE_BODY
-
-          === CURRENT CODEBASE CONTEXT ===
-          $CODEBASE_CONTEXT
-
-          === YOUR INSTRUCTIONS ===
-          $INSTRUCTIONS
-
-          === OUTPUT FORMAT ===
-          Respond as if you're commenting on the issue. Be helpful, ask questions if needed, and explain what action you'll take.
+=== ISSUE ===
+EOF
           
-          After your response, include a JSON state block (MUST be on its own line):
-          <<<AI_STATE>>> {"status": "investigating|waiting_for_response|implementing|testing|resolved", "questions": ["any questions you asked"], "action": "what you're planning to do next"}
-          <<<END>>>
+          echo "Title: $(cat /tmp/issue_title.txt)" >> /tmp/prompt.txt
+          echo "" >> /tmp/prompt.txt
+          echo "Description:" >> /tmp/prompt.txt
+          cat /tmp/issue_body.txt >> /tmp/prompt.txt
+          echo "" >> /tmp/prompt.txt
+          
+          cat >> /tmp/prompt.txt << 'EOF'
 
-          IMPORTANT: Put the <<<AI_STATE>>> line on its own line with nothing else after the closing brace except <<<END>>>.
-          EOF
+=== YOUR INSTRUCTIONS ===
+INSTRUCTIONS_PLACEHOLDER
+
+=== OUTPUT FORMAT ===
+Respond as if you're commenting on the issue. Be helpful, ask questions if needed, and explain what action you'll take.
+
+After your response, include a JSON state block (MUST be on its own line):
+<<<AI_STATE>>> {"status": "investigating|waiting_for_response|implementing|testing|resolved", "questions": ["any questions you asked"], "action": "what you're planning to do next"}
+<<<END>>>
+
+IMPORTANT: Put the <<<AI_STATE>>> line on its own line with nothing else after the closing brace except <<<END>>>.
+EOF
+
+          sed -i "s/INSTRUCTIONS_PLACEHOLDER/$INSTRUCTIONS/" /tmp/prompt.txt
 
           jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" \
             '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
@@ -153,7 +173,7 @@ Be conversational. Ask questions to ensure you understand the requirements fully
           RETRY_COUNT=0
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
-            echo "Calling Ollama (attempt $RETRY_COUNT)..."
+            echo "Attempt $RETRY_COUNT..."
             
             RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
               -H "Content-Type: application/json" \
@@ -161,50 +181,43 @@ Be conversational. Ask questions to ensure you understand the requirements fully
             CURL_RC=$?
             
             if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama call successful."
+              echo "Success on attempt $RETRY_COUNT"
               break
             fi
             
-            echo "Ollama call failed. Retrying in 30 seconds..."
+            echo "Failed (curl rc=$CURL_RC). Retrying in 30 seconds..."
             sleep 30
           done
           
-          FULL_RESPONSE=$(echo "$RESPONSE" | jq -r '.response')
-          echo "$FULL_RESPONSE" > ollama_response.txt
+          echo "$RESPONSE" | jq -r '.response' > /tmp/ollama_response.txt
           
           # Extract the AI message (everything before <<<AI_STATE>>>)
-          AI_MESSAGE=$(awk '/^<<<AI_STATE>>>/{exit} {print}' ollama_response.txt | sed '/^$/d')
-          
-          # Extract state
-          AI_STATE=$(awk '/^<<<AI_STATE>>>/,/^<<<END>>>$/' ollama_response.txt | grep -v '^<<<' | head -n 1)
+          AI_MESSAGE=$(awk '/^<<<AI_STATE>>>/{exit} {print}' /tmp/ollama_response.txt)
+          echo "$AI_MESSAGE" > /tmp/ai_message.txt
           
           echo "=== AI RESPONSE ==="
-          echo "$AI_MESSAGE"
-          echo ""
-          echo "=== AI STATE ==="
-          echo "$AI_STATE"
+          cat /tmp/ai_message.txt
 
       - name: Post initial response to issue
         env:
           ISSUE_NUM: ${{ steps.context.outputs.ISSUE_NUM }}
         run: |
           ISSUE_NUM=$ISSUE_NUM
+          MESSAGE=$(cat /tmp/ai_message.txt | jq -Rs .)
           
-          # Escape the message for JSON
-          AI_MESSAGE_ESCAPED=$(echo "$AI_MESSAGE" | jq -Rs .)
-          
-          # Post the AI response as a comment
           curl -sf -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/$ISSUE_NUM/comments" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -H "Content-Type: application/json" \
-            -d "{\"body\": $AI_MESSAGE_ESCAPED}"
+            -d "{\"body\": $MESSAGE}"
           
           echo "Posted AI response to issue #$ISSUE_NUM"
 
       - name: Create placeholder code file and push
         run: |
-          # Create a placeholder that shows the AI is working on it
-          cat > ISSUE_WORK_IN_PROGRESS.md << 'EOF'
+          BRANCH_NAME="${{ steps.context.outputs.BRANCH_NAME }}"
+          ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
+          
+          cat > ISSUE_WORK_IN_PROGRESS.md << 'WIPEOF'
           # Work in Progress - AI Analysis
           
           This branch is being used by the AI to develop a solution for this issue.
@@ -212,13 +225,13 @@ Be conversational. Ask questions to ensure you understand the requirements fully
           The AI is currently: investigating
           
           DO NOT EDIT THIS FILE - It will be overwritten by the AI.
-          EOF
+          WIPEOF
           
           git config --global user.name "DevOps Bot"
           git config --global user.email "devops-bot@akinus21.com"
           git add .
-          git commit -m "AI: Initial investigation for issue #${{ steps.context.outputs.ISSUE_NUM }}"
-          git push -f origin "${{ steps.context.outputs.BRANCH_NAME }}" || true
+          git commit -m "AI: Initial investigation for issue #$ISSUE_NUM"
+          git push -f origin "$BRANCH_NAME" || true
 
   # ============================================
   # JOB 2: Handle comments on existing issues
@@ -229,6 +242,10 @@ Be conversational. Ask questions to ensure you understand the requirements fully
       github.event.comment.user.login != 'devops-bot' &&
       !contains(github.event.comment.body, '<!-- AI_STATE')
     runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.context.outputs.SKIP }}
+      branch_name: ${{ steps.context.outputs.BRANCH_NAME }}
+      issue_num: ${{ steps.context.outputs.ISSUE_NUM }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -241,7 +258,10 @@ Be conversational. Ask questions to ensure you understand the requirements fully
         run: |
           ISSUE_NUM=${{ github.event.issue.number }}
           COMMENT_AUTHOR="${{ github.event.comment.user.login }}"
-          COMMENT_BODY="${{ github.event.comment.body }}"
+          
+          # Write comment body to file immediately to avoid escaping issues
+          COMMENT_BODY='${{ github.event.comment.body }}'
+          printf '%s' "$COMMENT_BODY" > /tmp/comment_body.txt
           
           # Determine if this is a bug or enhancement issue
           LABELS='${{ toJson(github.event.issue.labels.*.name) }}'
@@ -262,7 +282,6 @@ Be conversational. Ask questions to ensure you understand the requirements fully
           echo "ISSUE_NUM=$ISSUE_NUM" >> $GITHUB_OUTPUT
           echo "COMMENT_AUTHOR=$COMMENT_AUTHOR" >> $GITHUB_OUTPUT
           echo "SKIP=false" >> $GITHUB_OUTPUT
-          echo "COMMENT_BODY=$COMMENT_BODY" >> $GITHUB_ENV
 
       - name: Check if branch exists
         if: steps.context.outputs.SKIP != 'true'
@@ -272,10 +291,10 @@ Be conversational. Ask questions to ensure you understand the requirements fully
           EXISTS=$(curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/${{ github.repository }}/branches/$BRANCH_NAME")
           
           if [ "$EXISTS" != "200" ]; then
-            echo "Branch $BRANCH_NAME does not exist. Cannot handle conversation."
+            echo "Branch $BRANCH_NAME does not exist."
             echo "SKIP=true" >> $GITHUB_OUTPUT
           else
-            echo "Branch $BRANCH_NAME exists. Proceeding with conversation."
+            echo "Branch $BRANCH_NAME exists."
             echo "SKIP=false" >> $GITHUB_OUTPUT
           fi
 
@@ -283,101 +302,101 @@ Be conversational. Ask questions to ensure you understand the requirements fully
         if: steps.check_branch.outputs.SKIP != 'true'
         id: conversation
         run: |
-          ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
+          ISSUE_NUM=${{ steps.context.outputs.issue_num }}
+          
+          # Get issue details
+          ISSUE_JSON=$(curl -sf "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/$ISSUE_NUM" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}")
+          echo "$ISSUE_JSON" | jq -r '.title' > /tmp/issue_title.txt
+          echo "$ISSUE_JSON" | jq -r '.body // empty' > /tmp/issue_body.txt
           
           # Get all comments
           COMMENTS_JSON=$(curl -sf "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/$ISSUE_NUM/comments?per_page=100" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}")
           
-          # Format conversation for AI
-          CONVERSATION=""
-          echo "$COMMENTS_JSON" | jq -r '.[] | "**\(.user.login)** said:\n\(.body)\n---\n"' > /tmp/conversation.txt
-          CONVERSATION=$(cat /tmp/conversation.txt)
-          
-          # Get issue body
-          ISSUE_JSON=$(curl -sf "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/$ISSUE_NUM" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}")
-          ISSUE_TITLE=$(echo "$ISSUE_JSON" | jq -r '.title')
-          ISSUE_BODY=$(echo "$ISSUE_JSON" | jq -r '.body // ""')
-          
-          echo "ISSUE_TITLE=$ISSUE_TITLE" >> $GITHUB_ENV
-          echo "ISSUE_BODY=$ISSUE_BODY" >> $GITHUB_ENV
-          echo "CONVERSATION=$CONVERSATION" >> $GITHUB_ENV
+          # Format conversation history to file
+          echo "=== CONVERSATION HISTORY ===" > /tmp/conversation.txt
+          echo "$COMMENTS_JSON" | jq -r '.[] | "**\(.user.login)** said:\n\(.body)\n---\n"' >> /tmp/conversation.txt
 
       - name: Checkout branch
         if: steps.check_branch.outputs.SKIP != 'true'
         run: |
-          git fetch origin "${{ steps.context.outputs.BRANCH_NAME }}"
-          git checkout "${{ steps.context.outputs.BRANCH_NAME }}"
-          git pull origin "${{ steps.context.outputs.BRANCH_NAME }}" || true
+          BRANCH_NAME="${{ steps.context.outputs.BRANCH_NAME }}"
+          git fetch origin "$BRANCH_NAME"
+          git checkout "$BRANCH_NAME"
+          git pull origin "$BRANCH_NAME" || true
 
       - name: Process comment and generate AI response
         if: steps.check_branch.outputs.SKIP != 'true'
         env:
-          COMMENT_BODY: ${{ env.COMMENT_BODY }}
+          COMMENT_AUTHOR: ${{ steps.context.outputs.COMMENT_AUTHOR }}
         run: |
           ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
-          ISSUE_TITLE="$ISSUE_TITLE"
-          ISSUE_BODY="$ISSUE_BODY"
-          COMMENT_AUTHOR="${{ steps.context.outputs.COMMENT_AUTHOR }}"
+          COMMENT_AUTHOR="$COMMENT_AUTHOR"
           
           # Get current code state
-          CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name '.ai_context.json' | head -n 30 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
+          CODEBASE_CONTEXT=$(find . -type f \
+            -not -path './.git/*' \
+            -not -path './.forgejo/workflows/*' \
+            -not -path './node_modules/*' \
+            -not -path './target/*' \
+            -not -path './venv/*' \
+            -not -name 'ollama_raw_output.txt' \
+            -not -name '.ai_context.json' \
+            | head -n 30 | while read file; do
+              echo "--- File: $file ---"
+              cat "$file" 2>/dev/null || echo "[binary file]"
+              echo
+            done)
+          echo "$CODEBASE_CONTEXT" > /tmp/codebase_context.txt
           
-          cat > /tmp/prompt.txt << 'PROMPT_EOF'
-          You are an AI developer assistant having an ongoing conversation with a user through a GitHub issue.
+          # Build prompt
+          cat > /tmp/prompt.txt << 'EOF'
+You are an AI developer assistant having an ongoing conversation with a user through a GitHub issue.
 
-          === ISSUE DETAILS ===
-          Title: ISSUE_TITLE
-          Original Description: ISSUE_BODY
+=== ISSUE DETAILS ===
+Title: ISSUE_TITLE_PLACEHOLDER
 
-          === CONVERSATION HISTORY ===
-          CONVERSATION
+Original Description:
+ISSUE_BODY_PLACEHOLDER
 
-          === NEW COMMENT FROM USER ===
-          **COMMENT_AUTHOR** said:
-          COMMENT_BODY
+=== CONVERSATION HISTORY ===
+CONVERSATION_PLACEHOLDER
 
-          === CURRENT CODEBASE STATE ===
-          CODEBASE_CONTEXT
+=== NEW COMMENT FROM USER ===
+COMMENT_AUTHOR_PLACEHOLDER said:
+COMMENT_BODY_PLACEHOLDER
 
-          === YOUR TASK ===
-          Respond to this new comment. The user is providing information, asking questions, or giving feedback.
-          
-          Possible responses:
-          - If they answered a question you asked: acknowledge and continue working
-          - If they provided new information: update your analysis
-          - If they asked a question: answer it directly
-          - If they're frustrated or unclear: clarify what you're doing
-          - If you have a fix ready: explain what changed and ask them to test
-          - If you need more info: ask specific questions
+=== CURRENT CODEBASE STATE ===
+CODEBASE_CONTEXT_PLACEHOLDER
 
-          Be conversational, helpful, and direct. Don't be robotic.
+=== YOUR TASK ===
+Respond to this new comment. The user is providing information, asking questions, or giving feedback.
 
-          === CODE UPDATE INSTRUCTIONS ===
-          If you need to make code changes based on this conversation:
-          1. Edit the relevant files
-          2. Then include a CODE_UPDATE block:
-          <<<CODE_UPDATE>>>
-          <<<FILE_PATH>>> path/to/file.ext
-          <<<CONTENT>>>
-          file content here
-          <<<END>>>
-          <<<END_UPDATE>>>
+Be conversational, helpful, and direct. Don't be robotic.
 
-          === RESPONSE FORMAT ===
-          Provide your text response, then on its own line:
-          <<<AI_STATE>>> {"status": "investigating|waiting_for_response|implementing|testing|resolved", "questions": [], "action": "what you're doing next"}
-          <<<END>>>
-          PROMPT_EOF
+If you need to make code changes, include them in a CODE_UPDATE block:
+<<<CODE_UPDATE>>>
+<<<FILE_PATH>>> path/to/file.ext
+<<<CONTENT>>>
+file content here
+<<<END>>>
+<<<END_UPDATE>>>
 
-          # Replace placeholders with actual values
-          sed -i "s/ISSUE_TITLE/$ISSUE_TITLE/g" /tmp/prompt.txt
-          sed -i "s/ISSUE_BODY/$ISSUE_BODY/g" /tmp/prompt.txt
-          sed -i "s|CONVERSATION|$CONVERSATION|g" /tmp/prompt.txt
-          sed -i "s/COMMENT_AUTHOR/$COMMENT_AUTHOR/g" /tmp/prompt.txt
-          sed -i "s/COMMENT_BODY/$COMMENT_BODY/g" /tmp/prompt.txt
-          sed -i "s|CODEBASE_CONTEXT|$CODEBASE_CONTEXT|g" /tmp/prompt.txt
+=== RESPONSE FORMAT ===
+Provide your text response, then on its own line:
+<<<AI_STATE>>> {"status": "investigating|waiting_for_response|implementing|testing|resolved", "questions": [], "action": "what you're doing next"}
+<<<END>>>
+EOF
+
+          # Replace placeholders with file contents using a safe method
+          # We use perl for better multiline handling
+          perl -pe 's/ISSUE_TITLE_PLACEHOLDER/$(cat \/tmp\/issue_title.txt)/e' /tmp/prompt.txt > /tmp/prompt_tmp.txt && mv /tmp/prompt_tmp.txt /tmp/prompt.txt
+          perl -pe 's/ISSUE_BODY_PLACEHOLDER/$(cat \/tmp\/issue_body.txt)/e' /tmp/prompt.txt > /tmp/prompt_tmp.txt && mv /tmp/prompt_tmp.txt /tmp/prompt.txt
+          perl -pe 's|CONVERSATION_PLACEHOLDER|$(cat \/tmp\/conversation.txt)|e' /tmp/prompt.txt > /tmp/prompt_tmp.txt && mv /tmp/prompt_tmp.txt /tmp/prompt.txt
+          perl -pe "s/COMMENT_AUTHOR_PLACEHOLDER/$COMMENT_AUTHOR/e" /tmp/prompt.txt > /tmp/prompt_tmp.txt && mv /tmp/prompt_tmp.txt /tmp/prompt.txt
+          perl -pe 's/COMMENT_BODY_PLACEHOLDER/$(cat \/tmp\/comment_body.txt)/e' /tmp/prompt.txt > /tmp/prompt_tmp.txt && mv /tmp/prompt_tmp.txt /tmp/prompt.txt
+          perl -pe 's|CODEBASE_CONTEXT_PLACEHOLDER|$(cat \/tmp\/codebase_context.txt)|e' /tmp/prompt.txt > /tmp/prompt_tmp.txt && mv /tmp/prompt_tmp.txt /tmp/prompt.txt
 
           jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" \
             '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
@@ -387,7 +406,7 @@ Be conversational. Ask questions to ensure you understand the requirements fully
           RETRY_COUNT=0
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
-            echo "Calling Ollama (attempt $RETRY_COUNT)..."
+            echo "Attempt $RETRY_COUNT..."
             
             RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
               -H "Content-Type: application/json" \
@@ -395,52 +414,58 @@ Be conversational. Ask questions to ensure you understand the requirements fully
             CURL_RC=$?
             
             if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama call successful."
+              echo "Success on attempt $RETRY_COUNT"
               break
             fi
             
-            echo "Ollama call failed. Retrying in 30 seconds..."
+            echo "Failed (curl rc=$CURL_RC). Retrying in 30 seconds..."
             sleep 30
           done
           
-          FULL_RESPONSE=$(echo "$RESPONSE" | jq -r '.response')
-          echo "$FULL_RESPONSE" > ollama_response.txt
+          echo "$RESPONSE" | jq -r '.response' > /tmp/ollama_response.txt
           
-          # Extract message vs code update
-          if grep -q "<<<CODE_UPDATE>>>" ollama_response.txt; then
-            AI_MESSAGE=$(awk '/^<<<CODE_UPDATE>>>/{exit} {print}' ollama_response.txt | sed '/^$/d')
-            CODE_UPDATE_BLOCK=$(awk '/^<<<CODE_UPDATE>>>/,/^<<<END_UPDATE>>>$/' ollama_response.txt)
-            
-            # Parse and apply code updates
-            echo "$CODE_UPDATE_BLOCK" | awk '
-              /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname \"" path "\")"); file=path; next }
-              /^<<<CONTENT>>>/ { next }
-              /^<<<END>>>/ { file=""; next }
-              /^<<<END_UPDATE>>>/ { file=""; next }
-              file != "" { print $0 >> file }
-            '
+          # Check for code update block
+          if grep -q "<<<CODE_UPDATE>>>" /tmp/ollama_response.txt; then
+            AI_MESSAGE=$(awk '/^<<<CODE_UPDATE>>>/{exit} {print}' /tmp/ollama_response.txt)
+            CODE_UPDATE_BLOCK=$(awk '/^<<<CODE_UPDATE>>>/,/^<<<END_UPDATE>>>$/' /tmp/ollama_response.txt)
+            echo "$CODE_UPDATE_BLOCK" > /tmp/code_update_block.txt
             HAS_CODE_UPDATE="true"
           else
-            AI_MESSAGE=$(awk '/^<<<AI_STATE>>>/{exit} {print}' ollama_response.txt | sed '/^$/d')
+            AI_MESSAGE=$(awk '/^<<<AI_STATE>>>/{exit} {print}' /tmp/ollama_response.txt)
             HAS_CODE_UPDATE="false"
           fi
           
-          # Extract state
-          AI_STATE=$(awk '/^<<<AI_STATE>>>/,/^<<<END>>>$/' ollama_response.txt | grep -v '^<<<' | head -n 1)
+          AI_STATE=$(awk '/^<<<AI_STATE>>>/,/^<<<END>>>$/' /tmp/ollama_response.txt | grep -v '^<<<' | head -n 1)
           
-          echo "=== AI RESPONSE ==="
-          echo "$AI_MESSAGE"
-          echo ""
-          echo "=== CODE UPDATE: $HAS_CODE_UPDATE ==="
-          echo "=== AI STATE: $AI_STATE ==="
+          echo "$AI_MESSAGE" > /tmp/ai_message.txt
+          echo "$AI_STATE" > /tmp/ai_state.txt
           
           echo "AI_MESSAGE=$AI_MESSAGE" >> $GITHUB_ENV
           echo "AI_STATE=$AI_STATE" >> $GITHUB_ENV
           echo "HAS_CODE_UPDATE=$HAS_CODE_UPDATE" >> $GITHUB_ENV
+          
+          echo "=== AI RESPONSE ==="
+          cat /tmp/ai_message.txt
 
       - name: Commit and push code updates
         if: steps.check_branch.outputs.SKIP != 'true' && env.HAS_CODE_UPDATE == 'true'
         run: |
+          # Parse code updates from block
+          awk '
+            /^<<<FILE_PATH>>>/ { 
+              path=$0; sub(/^<<<FILE_PATH>>>/, "", path); 
+              gsub(/^[ \t]+|[ \t]+$/, "", path); 
+              if (path == "") next; 
+              print "Creating file: " path > "/dev/stderr";
+              system("mkdir -p \"" substr(path, 1, rindex(path, "/")) "\"");
+              file=path; next 
+            }
+            /^<<<CONTENT>>>/ { next }
+            /^<<<END>>>/ { file=""; next }
+            /^<<<END_UPDATE>>>/ { file=""; next }
+            file != "" { print $0 >> file }
+          ' /tmp/code_update_block.txt
+          
           git config --global user.name "DevOps Bot"
           git config --global user.email "devops-bot@akinus21.com"
           git add .
@@ -450,34 +475,29 @@ Be conversational. Ask questions to ensure you understand the requirements fully
           else
             git commit -m "AI: Code update based on issue conversation"
             git push origin "${{ steps.context.outputs.BRANCH_NAME }}"
-            echo "Pushed code updates to branch"
+            echo "Pushed code updates"
           fi
 
       - name: Post AI response to issue
         if: steps.check_branch.outputs.SKIP != 'true'
-        env:
-          AI_MESSAGE: ${{ env.AI_MESSAGE }}
         run: |
           ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
-          
-          # Escape for JSON
-          ESCAPED_MESSAGE=$(echo "$AI_MESSAGE" | jq -Rs .)
+          MESSAGE=$(cat /tmp/ai_message.txt | jq -Rs .)
           
           curl -sf -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/$ISSUE_NUM/comments" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -H "Content-Type: application/json" \
-            -d "{\"body\": $ESCAPED_MESSAGE}"
+            -d "{\"body\": $MESSAGE}"
           
           echo "Posted AI response to issue #$ISSUE_NUM"
 
       - name: Update AI state comment
         if: steps.check_branch.outputs.SKIP != 'true'
-        env:
-          AI_STATE: ${{ env.AI_STATE }}
         run: |
           ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
+          AI_STATE=$(cat /tmp/ai_state.txt)
           
-          # Find and update the AI state comment
+          # Find the state comment
           COMMENTS=$(curl -sf "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/$ISSUE_NUM/comments" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}")
           
@@ -494,44 +514,12 @@ Be conversational. Ask questions to ensure you understand the requirements fully
             
             echo "Updated AI state comment"
           else
-            echo "No state comment found to update"
+            echo "No state comment found - will create one"
+            NEW_STATE_BODY="<!-- AI_STATE_START $AI_STATE AI_STATE_END -->"
+            ESCAPED_BODY=$(echo "$NEW_STATE_BODY" | jq -Rs .)
+            
+            curl -sf -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/$ISSUE_NUM/comments" \
+              -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+              -H "Content-Type: application/json" \
+              -d "{\"body\": $ESCAPED_BODY}"
           fi
-
-  # ============================================
-  # JOB 3: Periodic check-in / status update
-  # (Optional - runs periodically to update user on progress)
-  # ============================================
-  status_check:
-    if: |
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check active AI conversations
-        run: |
-          echo "Checking for issues with active AI conversations..."
-          
-          # Get open bug/enhancement issues
-          ISSUES=$(curl -sf "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues?state=open&type=issues&labels=bug,enhancement&limit=50" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}")
-          
-          echo "$ISSUES" | jq -c '.[]' | while read -r issue; do
-            ISSUE_NUM=$(echo "$issue" | jq -r '.number')
-            TITLE=$(echo "$issue" | jq -r '.title')
-            
-            # Check if there's an AI branch for this issue
-            BRANCH_NAME=""
-            LABELS=$(echo "$issue" | jq -r '.labels[].name')
-            if echo "$LABELS" | grep -q "bug"; then
-              BRANCH_NAME="fix/issue-$ISSUE_NUM"
-            elif echo "$LABELS" | grep -q "enhancement"; then
-              BRANCH_NAME="feature/issue-$ISSUE_NUM"
-            fi
-            
-            if [ -n "$BRANCH_NAME" ]; then
-              EXISTS=$(curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/${{ github.repository }}/branches/$BRANCH_NAME")
-              if [ "$EXISTS" == "200" ]; then
-                echo "Issue #$ISSUE_NUM: $TITLE - AI branch '$BRANCH_NAME' exists"
-              fi
-            fi
-          done
