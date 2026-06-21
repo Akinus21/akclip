@@ -76,7 +76,7 @@ jobs:
           }
           AICONEOF
 
-      - name: Analyze issue with Ollama
+      - name: Prepare issue context files
         env:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
@@ -84,14 +84,9 @@ jobs:
           ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
           LABEL=${{ steps.context.outputs.LABEL }}
           
-          # Write issue info to files
-          cat << 'TITLEEOF' > /tmp/issue_title.txt
-          $ISSUE_TITLE
-          TITLEEOF
-          
-          cat << 'BODYEOF' > /tmp/issue_body.txt
-          $ISSUE_BODY
-          BODYEOF
+          # Write files with actual content
+          echo "$ISSUE_TITLE" > /tmp/issue_title.txt
+          echo "$ISSUE_BODY" > /tmp/issue_body.txt
           
           # Gather codebase context
           find . -type f \
@@ -103,69 +98,74 @@ jobs:
             -not -name 'ollama_raw_output.txt' \
             -not -name '.ai_context.json' \
             -exec head -n 50 {} \; 2>/dev/null | head -n 500 > /tmp/codebase.txt
+
+      - name: Build prompt and call Ollama
+        run: |
+          ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
+          LABEL=${{ steps.context.outputs.LABEL }}
           
-          # Build prompt using Python for safe substitution
-          python3 << 'PYEOF'
-          import json
-          import os
-          
-          with open('/tmp/issue_title.txt', 'r') as f:
-              title = f.read().strip()
-          
-          with open('/tmp/issue_body.txt', 'r') as f:
-              body = f.read().strip()
-          
-          with open('/tmp/codebase.txt', 'r') as f:
-              codebase = f.read().strip()
-          
-          label = os.environ.get('LABEL', 'enhancement')
-          
-          if label == 'bug':
-              prompt = f"""You are analyzing a new bug report. Provide:
+          # Write Python script to file
+          cat > /tmp/build_prompt.py << 'PYEOF'
+import json
+import os
+
+with open('/tmp/issue_title.txt', 'r') as f:
+    title = f.read().strip()
+
+with open('/tmp/issue_body.txt', 'r') as f:
+    body = f.read().strip()
+
+with open('/tmp/codebase.txt', 'r') as f:
+    codebase = f.read().strip()
+
+label = os.environ.get('LABEL', 'enhancement')
+
+if label == 'bug':
+    prompt = """You are analyzing a new bug report. Provide:
 1. Initial triage assessment
 2. Questions if you need clarification
 3. What you plan to investigate
 
 Issue Title:
-{title}
+""" + title + """
 
 Issue Description:
-{body}
+""" + body + """
 
 Codebase Context:
-{codebase}
+""" + codebase + """
 
-<<<AI_STATE>>>{{"status": "investigating", "questions": [], "action": "analyzing code"}}
-<<<END>>>"""
-          else:
-              prompt = f"""You are analyzing a new feature request. Provide:
+[AI_STATE]"""
+else:
+    prompt = """You are analyzing a new feature request. Provide:
 1. Your understanding of the request
 2. Clarifying questions if needed
 3. Initial implementation approach
 
 Issue Title:
-{title}
+""" + title + """
 
 Issue Description:
-{body}
+""" + body + """
 
 Codebase Context:
-{codebase}
+""" + codebase + """
 
-<<<AI_STATE>>>{{"status": "investigating", "questions": [], "action": "analyzing requirements"}}
-<<<END>>>"""
-          
-          payload = {
-              "model": "minimax-m2.7:cloud",
-              "prompt": prompt,
-              "stream": False
-          }
-          
-          with open('/tmp/payload.json', 'w') as f:
-              json.dump(payload, f)
-          
-          print("Prompt built successfully")
-          PYEOF
+[AI_STATE]"""
+
+payload = {
+    "model": "minimax-m2.7:cloud",
+    "prompt": prompt,
+    "stream": False
+}
+
+with open('/tmp/payload.json', 'w') as f:
+    json.dump(payload, f)
+
+print("Prompt built successfully")
+PYEOF
+
+          LABEL=$LABEL python3 /tmp/build_prompt.py
 
           echo "Calling Ollama with infinite retry..."
           RETRY_COUNT=0
@@ -189,8 +189,8 @@ Codebase Context:
           
           echo "$RESPONSE" | jq -r '.response' > /tmp/ollama_response.txt
           
-          # Extract message before <<<AI_STATE>>>
-          AI_MESSAGE=$(awk '/^<<<AI_STATE>>>/{exit} {print}' /tmp/ollama_response.txt)
+          # Extract message
+          AI_MESSAGE=$(grep -v '^\[AI_STATE\]' /tmp/ollama_response.txt | head -n -1)
           echo "$AI_MESSAGE" > /tmp/ai_message.txt
           
           echo "=== AI RESPONSE ==="
@@ -306,14 +306,9 @@ Codebase Context:
           git checkout "$BRANCH_NAME"
           git pull origin "$BRANCH_NAME" || true
 
-      - name: Process comment with Ollama
+      - name: Prepare context files
         if: steps.context.outputs.SKIP == 'false'
-        env:
-          COMMENT_AUTHOR: ${{ steps.context.outputs.COMMENT_AUTHOR }}
         run: |
-          ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
-          COMMENT_AUTHOR="$COMMENT_AUTHOR"
-          
           # Gather codebase
           find . -type f \
             -not -path './.git/*' \
@@ -324,146 +319,159 @@ Codebase Context:
             -not -name 'ollama_raw_output.txt' \
             -not -name '.ai_context.json' \
             -exec head -n 50 {} \; 2>/dev/null | head -n 500 > /tmp/codebase.txt
+
+      - name: Build prompt and call Ollama
+        if: steps.context.outputs.SKIP == 'false'
+        env:
+          COMMENT_AUTHOR: ${{ steps.context.outputs.COMMENT_AUTHOR }}
+        run: |
+          ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
+          COMMENT_AUTHOR="$COMMENT_AUTHOR"
           
-          # Build prompt using Python for safe substitution
-          python3 << 'PYEOF'
-          import json
-          import os
-          
-          with open('/tmp/issue_title.txt', 'r') as f:
-              title = f.read().strip()
-          
-          with open('/tmp/issue_body.txt', 'r') as f:
-              body = f.read().strip()
-          
-          with open('/tmp/conversation.txt', 'r') as f:
-              history = f.read().strip()
-          
-          with open('/tmp/comment_body.txt', 'r') as f:
-              comment = f.read().strip()
-          
-          with open('/tmp/codebase.txt', 'r') as f:
-              codebase = f.read().strip()
-          
-          author = os.environ.get('COMMENT_AUTHOR', 'user')
-          
-          prompt = f"""You are an AI developer having a conversation through a GitHub issue.
+          # Write Python script to file
+          cat > /tmp/build_prompt.py << 'PYEOF'
+import json
+import os
+
+with open('/tmp/issue_title.txt', 'r') as f:
+    title = f.read().strip()
+
+with open('/tmp/issue_body.txt', 'r') as f:
+    body = f.read().strip()
+
+with open('/tmp/conversation.txt', 'r') as f:
+    history = f.read().strip()
+
+with open('/tmp/comment_body.txt', 'r') as f:
+    comment = f.read().strip()
+
+with open('/tmp/codebase.txt', 'r') as f:
+    codebase = f.read().strip()
+
+author = os.environ.get('COMMENT_AUTHOR', 'user')
+
+prompt = """You are an AI developer having a conversation through a GitHub issue.
 
 === ISSUE DETAILS ===
 Title:
-{title}
+""" + title + """
 
 Description:
-{body}
+""" + body + """
 
 === CONVERSATION HISTORY ===
-{history}
+""" + history + """
 
 === NEW COMMENT ===
-{author} said:
-{comment}
+""" + author + """ said:
+""" + comment + """
 
 === CODEBASE STATE ===
-{codebase}
+""" + codebase + """
 
 === TASK ===
 Respond to the new comment. Be helpful and conversational. Ask questions if needed.
 
 If you include code changes, format as:
-<<<CODE>>>
+[CODE_START]
 file: path/to/file
-```content
-code here
-<<<END>>><<<AI_STATE>>>{{"status": "investigating", "questions": [], "action": "next_action"}}
-<<<END>>>"""      payload = {
-          "model": "minimax-m2.7:cloud",
-          "prompt": prompt,
-          "stream": False
-      }
-      
-      with open('/tmp/payload.json', 'w') as f:
-          json.dump(payload, f)
-      
-      print("Prompt built successfully")
-      PYEOF
+code here[CODE_END]
 
-      echo "Calling Ollama with infinite retry..."
-      RETRY_COUNT=0
-      while true; do
-        RETRY_COUNT=$((RETRY_COUNT + 1))
-        echo "Attempt $RETRY_COUNT..."
-        
-        RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
-          -H "Content-Type: application/json" \
-          -d @/tmp/payload.json 2>&1)
-        CURL_RC=$?
-        
-        if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-          echo "Success on attempt $RETRY_COUNT"
-          break
-        fi
-        
-        echo "Failed (curl rc=$CURL_RC). Retrying in 30 seconds..."
-        sleep 30
-      done
-      
-      echo "$RESPONSE" | jq -r '.response' > /tmp/ollama_response.txt
-      
-      # Extract parts
-      if grep -q "<<<CODE>>>" /tmp/ollama_response.txt; then
-        AI_MESSAGE=$(awk '/^<<<CODE>>>/{exit} {print}' /tmp/ollama_response.txt)
-        CODE_BLOCK=$(awk '/^<<<CODE>>>/,/^<<<END>>>$/' /tmp/ollama_response.txt)
-        echo "$CODE_BLOCK" > /tmp/code_block.txt
-        HAS_CODE="true"
-      else
-        AI_MESSAGE=$(awk '/^<<<AI_STATE>>>/{exit} {print}' /tmp/ollama_response.txt)
-        HAS_CODE="false"
-      fi
-      
-      echo "$AI_MESSAGE" > /tmp/ai_message.txt
-      echo "HAS_CODE=$HAS_CODE" >> $GITHUB_ENV
+[AI_STATE]"""
 
-  - name: Apply code updates
-    if: steps.context.outputs.SKIP == 'false' && env.HAS_CODE == 'true'
-    run: |
-      # Parse code block
-      while IFS= read -r line; do
-        case "$line" in
-          "file:"*) FILE_PATH="${line#file: }" ;;
-          "```"*) 
-            if [ -n "$FILE_PATH" ]; then
-              IN_CODE=true
-              mkdir -p "$$(dirname "$$FILE_PATH")"
-              > "$FILE_PATH"
-            else
-              IN_CODE=false
+payload = {
+    "model": "minimax-m2.7:cloud",
+    "prompt": prompt,
+    "stream": False
+}
+
+with open('/tmp/payload.json', 'w') as f:
+    json.dump(payload, f)
+
+print("Prompt built successfully")
+PYEOF
+
+          COMMENT_AUTHOR="$COMMENT_AUTHOR" python3 /tmp/build_prompt.py
+
+          echo "Calling Ollama with infinite retry..."
+          RETRY_COUNT=0
+          while true; do
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            echo "Attempt $RETRY_COUNT..."
+            
+            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
+              -H "Content-Type: application/json" \
+              -d @/tmp/payload.json 2>&1)
+            CURL_RC=$?
+            
+            if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
+              echo "Success on attempt $RETRY_COUNT"
+              break
             fi
-            ;;
-          "<<<END>>>") break ;;
-          *) 
-            if [ "$$IN_CODE" = true ] && [ -n "$$FILE_PATH" ]; then
-              echo "$$line" >> "$$FILE_PATH"
-            fi
-            ;;
-        esac
-      done < /tmp/code_block.txt
-      
-      git config --global user.name "DevOps Bot"
-      git config --global user.email "devops-bot@akinus21.com"
-      git add .
-      
-      if ! git diff --staged --quiet; then
-        git commit -m "AI: Code update based on issue conversation"
-        git push origin "${{ steps.context.outputs.BRANCH_NAME }}"
-      fi
+            
+            echo "Failed (curl rc=$CURL_RC). Retrying in 30 seconds..."
+            sleep 30
+          done
+          
+          echo "$RESPONSE" | jq -r '.response' > /tmp/ollama_response.txt
+          
+          # Extract parts
+          if grep -q '\[CODE_START\]' /tmp/ollama_response.txt; then
+            AI_MESSAGE=$(sed '/\[CODE_START\]/Q' /tmp/ollama_response.txt | grep -v '^\[AI_STATE\]$')
+            CODE_BLOCK=$(sed -n '/\[CODE_START\]/,/\[CODE_END\]/p' /tmp/ollama_response.txt)
+            echo "$CODE_BLOCK" > /tmp/code_block.txt
+            HAS_CODE="true"
+          else
+            AI_MESSAGE=$(grep -v '^\[AI_STATE\]$' /tmp/ollama_response.txt)
+            HAS_CODE="false"
+          fi
+          
+          echo "$AI_MESSAGE" > /tmp/ai_message.txt
+          echo "HAS_CODE=$HAS_CODE" >> $GITHUB_ENV
 
-  - name: Post AI response
-    if: steps.context.outputs.SKIP == 'false'
-    run: |
-      ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
-      MESSAGE=$(cat /tmp/ai_message.txt | jq -Rs .)
-      
-      curl -sf -X POST "http://forgejo:3000/api/v1/repos/$${{ github.repository }}/issues/$$ISSUE_NUM/comments" \
-        -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-        -H "Content-Type: application/json" \
-        -d "{\"body\": $MESSAGE}"
+      - name: Apply code updates
+        if: steps.context.outputs.SKIP == 'false' && env.HAS_CODE == 'true'
+        run: |
+          # Parse code block
+          IN_FILE=""
+          IN_CODE=""
+          while IFS= read -r line; do
+            case "$line" in
+              "file:"*) FILE_PATH="${line#file: }" ;;
+              "```"*) 
+                if [ -n "$$FILE_PATH" ] && [ -z "$$IN_CODE" ]; then
+                  IN_CODE="yes"
+                  mkdir -p "$$(dirname "$$FILE_PATH")"
+                  > "$FILE_PATH"
+                else
+                  IN_CODE=""
+                fi
+                ;;
+              "[CODE_END]") FILE_PATH="" ;;
+              *) 
+                if [ -n "$$FILE_PATH" ] && [ "$$IN_CODE" = "yes" ]; then
+                  echo "$$line" >> "$$FILE_PATH"
+                fi
+                ;;
+            esac
+          done < /tmp/code_block.txt
+          
+          git config --global user.name "DevOps Bot"
+          git config --global user.email "devops-bot@akinus21.com"
+          git add .
+          
+          if ! git diff --staged --quiet; then
+            git commit -m "AI: Code update based on issue conversation"
+            git push origin "${{ steps.context.outputs.BRANCH_NAME }}"
+          fi
+
+      - name: Post AI response
+        if: steps.context.outputs.SKIP == 'false'
+        run: |
+          ISSUE_NUM=${{ steps.context.outputs.ISSUE_NUM }}
+          MESSAGE=$(cat /tmp/ai_message.txt | jq -Rs .)
+          
+          curl -sf -X POST "http://forgejo:3000/api/v1/repos/$${{ github.repository }}/issues/$$ISSUE_NUM/comments" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "{\"body\": $MESSAGE}"
