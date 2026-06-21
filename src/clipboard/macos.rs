@@ -24,10 +24,13 @@ pub fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
         .spawn()
         .map_err(|e| format!("Failed to execute pbcopy: {}", e))?;
 
-    use std::io::Write;
-    if let Some(ref mut stdin) = child.stdin {
+    // Explicitly take stdin to ensure it is dropped and the pipe is closed
+    // before we wait for the child process to finish
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
         stdin.write_all(content.as_bytes())
             .map_err(|e| format!("Failed to write to pbcopy: {}", e))?;
+        // stdin is dropped here, closing the pipe
     }
 
     let status = child.wait()
