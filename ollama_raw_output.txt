@@ -1,18 +1,9 @@
-Looking at the build error:
-```
-error: expected identifier, found `<<`
- --> src/clipboard/linux.rs:1:1
-  |
-1 | <<<CONTENT-->
-  | ^^ expected identifier
-```
+Looking at the build error, the issue is in `src/clipboard/linux.rs` where the first line contains `<<<CONTENT>>>` which is a placeholder text that should have been replaced with actual code. The actual file content starts from the second line with the comment `// linux.rs — Linux clipboard via xclip / wl-copy / OSC 52.`
 
-The file `src/clipboard/linux.rs` has an invalid first line `<<<CONTENT-->` which is not valid Rust syntax. This appears to be a placeholder that should be removed.
-
-Let me fix this file by removing the invalid first line:
+The fix is to remove the `<<<CONTENT>>>` placeholder line.
 
 <<<FILE_PATH>>> src/clipboard/linux.rs
-<<<CONTENT>>
+<<<CONTENT>>>
 // linux.rs — Linux clipboard via xclip / wl-copy / OSC 52.
 //
 // Key fix vs. the original: the clipboard tool forks a background daemon that

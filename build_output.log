@@ -1,20 +1,20 @@
     Updating crates.io index
  Downloading crates ...
-  Downloaded anstyle v1.0.14
-  Downloaded anstyle-parse v1.0.0
-  Downloaded anstream v1.0.0
-  Downloaded utf8parse v0.2.2
-  Downloaded is_terminal_polyfill v1.70.2
-  Downloaded env_filter v1.0.1
-  Downloaded colorchoice v1.0.5
-  Downloaded serde_core v1.0.228
-  Downloaded env_logger v0.11.10
-  Downloaded log v0.4.30
-  Downloaded memchr v2.8.1
-  Downloaded base64 v0.22.1
-  Downloaded aho-corasick v1.1.4
-  Downloaded regex v1.12.3
   Downloaded anstyle-query v1.1.5
+  Downloaded utf8parse v0.2.2
+  Downloaded log v0.4.30
+  Downloaded colorchoice v1.0.5
+  Downloaded env_logger v0.11.10
+  Downloaded is_terminal_polyfill v1.70.2
+  Downloaded anstyle-parse v1.0.0
+  Downloaded serde_core v1.0.228
+  Downloaded base64 v0.22.1
+  Downloaded anstyle v1.0.14
+  Downloaded memchr v2.8.1
+  Downloaded anstream v1.0.0
+  Downloaded regex v1.12.3
+  Downloaded aho-corasick v1.1.4
+  Downloaded env_filter v1.0.1
   Downloaded regex-syntax v0.8.10
   Downloaded regex-automata v0.4.14
   Downloaded jiff v0.2.28
@@ -29,7 +29,7 @@
 error: expected identifier, found `<<`
  --> src/clipboard/linux.rs:1:1
   |
-1 | <<<CONTENT-->
+1 | <<<CONTENT>>
   | ^^ expected identifier
 
 error: could not compile `akclip` (bin "akclip") due to 1 previous error

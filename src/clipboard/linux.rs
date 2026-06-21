@@ -1,4 +1,3 @@
-<<<CONTENT>>
 // linux.rs — Linux clipboard via xclip / wl-copy / OSC 52.
 //
 // Key fix vs. the original: the clipboard tool forks a background daemon that
