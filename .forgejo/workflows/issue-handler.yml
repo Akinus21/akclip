@@ -10,6 +10,9 @@ jobs:
   process-bug:
     if: contains(github.event.issue.labels.*.name, 'bug')
     runs-on: ubuntu-latest
+    container:
+      image: forge.akinus21.com/akinus/rust-ci:latest
+      options: --privileged
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -109,7 +112,6 @@ jobs:
           echo "Calling Ollama..."
           RESPONSE=""
           RETRY_COUNT=0
-          # Disable errexit so a failed curl doesn't abort the step before retrying
           set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
