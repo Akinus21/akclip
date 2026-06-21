@@ -9,6 +9,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    container:
+      image: forge.akinus21.com/akinus/rust-ci:latest
+      options: --privileged
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -22,9 +25,7 @@ jobs:
           BUILD_STATUS="failure"
           
           if [ -f "Cargo.toml" ]; then
-            echo "Rust project detected. Installing Rust..."
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-            source "$HOME/.cargo/env"
+            echo "Rust project detected."
             cargo build --release 2>&1 | tee build_output.log
             BUILD_RC=${PIPESTATUS[0]}
             cargo test 2>&1 | tee -a build_output.log
@@ -40,7 +41,7 @@ jobs:
           elif [ -f "go.mod" ]; then
             echo "Go project detected. Installing Go..."
             wget -q https://go.dev/dl/go1.22.2.linux-amd64.tar.gz
-            sudo tar -C /usr/local -xzf go1.22.2.linux-amd64.tar.gz
+            tar -C /usr/local -xzf go1.22.2.linux-amd64.tar.gz
             export PATH=$PATH:/usr/local/go/bin
             go build ./... 2>&1 | tee build_output.log
             BUILD_RC=${PIPESTATUS[0]}
@@ -49,7 +50,7 @@ jobs:
             if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
           elif [ -f "CMakeLists.txt" ] || find . -name "*.cpp" -o -name "*.c" | grep -q .; then
             echo "C/C++ project detected. Installing build tools..."
-            sudo apt-get update && sudo apt-get install -y build-essential cmake > /dev/null 2>&1
+            apt-get update && apt-get install -y build-essential cmake > /dev/null 2>&1
             if [ -f "CMakeLists.txt" ]; then
               mkdir -p build && cd build
               cmake .. 2>&1 | tee ../build_output.log
@@ -79,7 +80,7 @@ jobs:
             if [ "$INSTALL_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
           elif [ -f "Makefile" ]; then
             echo "Makefile detected. Installing build-essential..."
-            sudo apt-get update && sudo apt-get install -y build-essential > /dev/null 2>&1
+            apt-get update && apt-get install -y build-essential > /dev/null 2>&1
             make 2>&1 | tee build_output.log
             BUILD_RC=${PIPESTATUS[0]}
             make test 2>&1 | tee -a build_output.log
@@ -108,21 +109,14 @@ jobs:
           ERROR_LOGS=$(cat build_output.log)
           CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name 'build_output.log' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
           
-          cat > /tmp/prompt.txt << EOF
-          You are a senior developer. The build failed with this output:
-          $ERROR_LOGS
-          Here is the current codebase context:
-          $CODEBASE_CONTEXT
-          Instructions:
-          Fix the code so the build passes. Do not modify anything under .forgejo/workflows.
-          Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:
-          <<<FILE_PATH>>> path/to/file.ext
-          <<<CONTENT>>>
-          your code here
-          <<<END>>>
-          EOF
-
-          jq -n --rawfile prompt /tmp/prompt.txt --arg model "minimax-m2.7:cloud" '{model: $model, prompt: $prompt, stream: false}' > /tmp/payload.json
+          jq -n \
+            --arg error_logs "$ERROR_LOGS" \
+            --arg context "$CODEBASE_CONTEXT" \
+            '{
+              model: "minimax-m2.7:cloud",
+              prompt: "You are a senior developer. The build failed with this output:\n\($error_logs)\nHere is the current codebase context:\n\($context)\nInstructions:\nFix the code so the build passes. Do not modify anything under .forgejo/workflows.\nOutput ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>",
+              stream: false
+            }' > /tmp/payload.json
 
           RESPONSE=""
           RETRY_COUNT=0
