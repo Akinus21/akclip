@@ -37,7 +37,7 @@ jobs:
 
           Instructions:
           Write complete, production-ready code to implement this feature. Do not modify anything under .forgejo/workflows.
-          Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:
+          Output ONLY the modified or new files in this exact format. The file path MUST be on same line as the FILE_PATH tag:
           <<<FILE_PATH>>> path/to/file.ext
           <<<CONTENT>>>
           your code here
@@ -49,6 +49,7 @@ jobs:
           echo "Calling Ollama..."
           RESPONSE=""
           RETRY_COUNT=0
+          set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "Calling Ollama (attempt $RETRY_COUNT)..."
@@ -66,6 +67,7 @@ jobs:
             echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
             sleep 30
           done
+          set -e
           
           echo "Raw Ollama API Response: $RESPONSE"
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
@@ -83,7 +85,7 @@ jobs:
           git config --global user.name "DevOps Bot"
           git config --global user.email "devops-bot@akinus21.com"
           git add .
-          git commit -m "AI: Implement feature from issue #${{ github.event.issue.number }}" || echo "No changes to commit"
+          git commit -m "/AI: Implement feature from issue #${{ github.event.issue.number }}" || echo "No changes to commit"
           git push -f origin feature/issue-${{ github.event.issue.number }}
 
       - name: Comment on Issue
