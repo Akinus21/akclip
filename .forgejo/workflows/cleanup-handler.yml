@@ -1,4 +1,3 @@
-# cleanup-handler.yml
 name: Cleanup & Close Issue
 
 on:
