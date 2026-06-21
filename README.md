@@ -9,7 +9,7 @@ A lightweight, cross-platform command-line tool for reading from and writing to 
 ### Features
 
 - **Cross-platform support**: Works on macOS, Linux, and Windows
-- **Simple CLI interface**: Easy-to-use `get` and `set` commands
+- **Simple CLI interface**: Run a command and copy its output to clipboard, or read clipboard contents
 - **Zero dependencies at runtime**: Single binary distribution
 - **Fast and efficient**: Built in Rust for performance and safety
 
@@ -59,42 +59,49 @@ cargo build --release
 
 ## Usage
 
-AKClip provides two primary commands: `get` to read clipboard contents and `set` to write text to the clipboard.
+AKClip provides a simple interface: run a command and copy its output to the clipboard, or read the current clipboard contents.
 
-### Get Clipboard Contents
+### Read Clipboard Contents
 
 Read the current clipboard content and output to stdout:
 
 ```bash
-akclip get
+akclip
 ```
 
 **Example:**
 ```bash
-$ akclip get
+$ akclip
 Hello, World!
 ```
 
-### Set Clipboard Contents
+### Write Command Output to Clipboard
 
-Write text to the clipboard:
+Run a command and copy its stdout to the clipboard:
 
 ```bash
-akclip set <content>
+akclip <command> [arguments...]
 ```
 
-**Example:**
+**Examples:**
 ```bash
-$ akclip set "Hello, World!"
-Clipboard set successfully
+# Copy file contents to clipboard
+akclip cat file.txt
+
+# Copy string to clipboard
+akclip echo "Hello, World!"
+
+# Copy results of a complex pipeline
+akclip date
+akclip whoami
 ```
 
 ### Command-Line Options
 
 | Command | Description |
 |---------|-------------|
-| `akclip get` | Read and output clipboard contents |
-| `akclip set <text>` | Write `<text>` to the clipboard |
+| `akclip` | Read and output clipboard contents |
+| `akclip <cmd>` | Run command and copy its output to clipboard |
 | `akclip help` | Display help information |
 
 ## Platform-Specific Details

@@ -11,40 +11,26 @@ fn print_help() {
     println!(r#"AKClip - A lightweight cross-platform clipboard utility
 
 Usage:
-    akclip [OPTIONS] <command> [arguments]
-
-Commands:
-    get              Read and output clipboard contents to stdout
-    set <content>    Write text to the clipboard
-    help             Display this help message
-
-Options:
-    -h, --help       Show this help message
-    -v, --version    Show version information
+    akclip [command [arguments...]]
 
 Description:
-    AKClip is a fast, minimal clipboard utility that provides a simple
-    interface to interact with your system's clipboard directly from
-    the terminal. It supports reading clipboard contents and writing
-    text to the clipboard across macOS, Linux, and Windows.
+    Without arguments: Read and output clipboard contents to stdout.
+    With arguments: Run the command and copy its stdout to clipboard.
 
 Examples:
     # Read clipboard contents
-    akclip get
+    akclip
 
-    # Write text to clipboard
-    akclip set "Hello, World!"
+    # Write command output to clipboard
+    akclip cat file.txt
+    akclip echo "Hello, World!"
 
-    # Read clipboard and pipe to another command
-    akclip get | grep "something"
-
-    # Write file contents to clipboard
-    akclip set "$(cat file.txt)"
+    # Pipe clipboard contents
+    akclip | grep "something"
 
     # Display help
     akclip -h
     akclip --help
-    akclip help
 
 Environment Variables:
     AKCLIP_GET_CMD   Custom command for getting clipboard content
@@ -66,75 +52,104 @@ fn print_version() {
 fn main() {
     let args: Vec<String> = env::args().collect();
 
-    if args.len() < 2 {
-        print_help();
-        exit(1);
+    // Handle help flags before any command logic
+    if args.len() > 1 {
+        let first_arg = &args[1];
+        match first_arg.as_str() {
+            "-h" | "--help" | "help" => {
+                print_help();
+                exit(0);
+            }
+            "-v" | "--version" | "version" => {
+                print_version();
+                exit(0);
+            }
+            _ => {}
+        }
     }
 
-    let command = &args[1];
-
-    match command.as_str() {
-        "help" | "-h" | "--help" => {
-            print_help();
-        }
-        "version" | "-v" | "--version" => {
-            print_version();
-        }
-        "get" => {
-            // Check for custom get command
-            if let Some(cmd) = read_env_var("AKCLIP_GET_CMD") {
-                match std::process::Command::new(&cmd).output() {
-                    Ok(output) => {
-                        if output.status.success() {
-                            print!("{}", String::from_utf8_lossy(&output.stdout));
-                            exit(0);
-                        }
+    // If no arguments, read clipboard and output to stdout
+    if args.len() < 2 {
+        // Check for custom get command
+        if let Some(cmd) = read_env_var("AKCLIP_GET_CMD") {
+            match std::process::Command::new(&cmd).output() {
+                Ok(output) => {
+                    if output.status.success() {
+                        print!("{}", String::from_utf8_lossy(&output.stdout));
+                        exit(0);
                     }
-                    Err(_) => {}
                 }
-            }
-
-            match clipboard::get_clipboard_content() {
-                Ok(content) => println!("{}", content),
-                Err(e) => {
-                    eprintln!("Error reading clipboard: {}", e);
-                    exit(1);
-                }
+                Err(_) => {}
             }
         }
-        "set" => {
-            if args.len() < 3 {
-                eprintln!("Usage: akclip set <content>");
+
+        match clipboard::get_clipboard_content() {
+            Ok(content) => {
+                print!("{}", content);
+                exit(0);
+            }
+            Err(e) => {
+                eprintln!("Error reading clipboard: {}", e);
                 exit(1);
             }
+        }
+    }
 
-            // Check for custom set command
-            if let Some(cmd) = read_env_var("AKCLIP_SET_CMD") {
-                match std::process::Command::new(&cmd).arg(&args[2]).output() {
-                    Ok(output) => {
-                        if output.status.success() {
-                            println!("Clipboard set successfully");
-                            exit(0);
-                        }
-                    }
-                    Err(_) => {}
-                }
-            }
+    // Everything after "akclip" is the command to run
+    // Run the command and put its stdout into the clipboard
+    let command = &args[1];
+    let command_args = if args.len() > 2 { &args[2..] } else { &[] };
 
-            let content = &args[2];
-            match clipboard::set_clipboard_content(content) {
-                Ok(()) => {
+    // Check for custom set command
+    if let Some(cmd) = read_env_var("AKCLIP_SET_CMD") {
+        let full_command = if command_args.is_empty() {
+            command.clone()
+        } else {
+            format!("{} {}", command, command_args.join(" "))
+        };
+        match std::process::Command::new(&cmd).arg(&full_command).output() {
+            Ok(output) => {
+                if output.status.success() {
                     println!("Clipboard set successfully");
                     exit(0);
                 }
-                Err(e) => {
-                    eprintln!("Error setting clipboard: {}", e);
-                    exit(1);
-                }
             }
+            Err(_) => {}
         }
-        _ => {
-            eprintln!("Unknown command: {}. Use 'get' or 'set'", command);
+    }
+
+    // Run the command and capture stdout
+    let output = match std::process::Command::new(command)
+        .args(command_args)
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("Error executing command '{}': {}", command, e);
+            exit(1);
+        }
+    };
+
+    if !output.status.success() {
+        eprintln!("Command '{}' failed with exit code: {:?}", command, output.status.code());
+        exit(1);
+    }
+
+    let content = String::from_utf8_lossy(&output.stdout);
+
+    // If command produced no stdout output, treat as error
+    if content.is_empty() {
+        eprintln!("Command '{}' produced no output to copy to clipboard", command);
+        exit(1);
+    }
+
+    match clipboard::set_clipboard_content(&content) {
+        Ok(()) => {
+            println!("Clipboard set successfully");
+            exit(0);
+        }
+        Err(e) => {
+            eprintln!("Error setting clipboard: {}", e);
             exit(1);
         }
     }
