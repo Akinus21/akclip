@@ -1,6 +1,6 @@
 // Linux clipboard implementation using native tools
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::error::Error;
 
 /// Get clipboard content using wl-paste (Wayland) or xclip (X11)
@@ -42,7 +42,7 @@ pub fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
     // Try xclip as fallback
     if let Ok(mut child) = Command::new("xclip")
         .args(["-selection", "clipboard"])
-        .stdin(Command::Stdin::piped())
+        .stdin(Stdio::piped())
         .spawn()
     {
         use std::io::Write;

@@ -1,6 +1,6 @@
 // macOS clipboard implementation using native pbpaste/pbcopy commands
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::error::Error;
 
 /// Get clipboard content using pbpaste
@@ -20,7 +20,7 @@ pub fn get_clipboard_content() -> Result<String, Box<dyn Error>> {
 /// Set clipboard content using pbcopy
 pub fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
     let mut child = Command::new("pbcopy")
-        .stdin(Command::Stdin::piped())
+        .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to execute pbcopy: {}", e))?;
 
