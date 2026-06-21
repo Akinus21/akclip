@@ -1,50 +1,38 @@
     Updating crates.io index
+     Locking 1 package to latest compatible version
+      Adding base64 v0.22.1
  Downloading crates ...
-  Downloaded anstyle v1.0.14
-  Downloaded is_terminal_polyfill v1.70.2
-  Downloaded anstream v1.0.0
-  Downloaded anstyle-query v1.1.5
+  Downloaded env_filter v1.0.1
+  Downloaded serde_core v1.0.228
   Downloaded colorchoice v1.0.5
   Downloaded utf8parse v0.2.2
-  Downloaded env_filter v1.0.1
-  Downloaded env_logger v0.11.10
-  Downloaded aho-corasick v1.1.4
-  Downloaded serde_core v1.0.228
-  Downloaded log v0.4.30
-  Downloaded anstyle-parse v1.0.0
+  Downloaded anstream v1.0.0
+  Downloaded anstyle v1.0.14
+  Downloaded is_terminal_polyfill v1.70.2
   Downloaded memchr v2.8.1
+  Downloaded log v0.4.30
+  Downloaded env_logger v0.11.10
+  Downloaded base64 v0.22.1
+  Downloaded anstyle-query v1.1.5
+  Downloaded aho-corasick v1.1.4
+  Downloaded anstyle-parse v1.0.0
   Downloaded regex v1.12.3
   Downloaded regex-syntax v0.8.10
   Downloaded regex-automata v0.4.14
   Downloaded jiff v0.2.28
-   Compiling memchr v2.8.1
-   Compiling regex-syntax v0.8.10
    Compiling aho-corasick v1.1.4
-   Compiling regex-automata v0.4.14
-   Compiling utf8parse v0.2.2
    Compiling anstyle-parse v1.0.0
-   Compiling is_terminal_polyfill v1.70.2
-   Compiling anstyle v1.0.14
-   Compiling log v0.4.30
-   Compiling colorchoice v1.0.5
-   Compiling anstyle-query v1.1.5
    Compiling anstream v1.0.0
-   Compiling jiff v0.2.28
+   Compiling base64 v0.22.1
+   Compiling regex-automata v0.4.14
    Compiling regex v1.12.3
    Compiling env_filter v1.0.1
    Compiling env_logger v0.11.10
-   Compiling akclip v0.0.19 (/workspace/akinus/akclip)
-error[E0223]: ambiguous associated type
-  --> src/clipboard/linux.rs:45:16
-   |
-45 |         .stdin(Command::Stdin::piped())
-   |                ^^^^^^^^^^^^^^
-   |
-help: if there were a trait named `Example` with associated type `Stdin` implemented for `Command`, you could use the fully-qualified path
-   |
-45 -         .stdin(Command::Stdin::piped())
-45 +         .stdin(<Command as Example>::Stdin::piped())
-   |
+   Compiling akclip v0.0.23 (/workspace/akinus/akclip)
+error: expected identifier, found `<<`
+ --> src/clipboard/linux.rs:1:1
+  |
+1 | <<<CONTENT-->
+  | ^^ expected identifier
 
-For more information about this error, try `rustc --explain E0223`.
 error: could not compile `akclip` (bin "akclip") due to 1 previous error
