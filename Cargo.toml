@@ -8,6 +8,7 @@ edition = "2021"
 # Light, zero-dependency logging framework standard for Rust CLIs
 log = "0.4"
 env_logger = "0.11"
+base64 = "0.22"
 
 [profile.release]
 # Optimizes the compiled binary size and speed for production homebrew tap delivery
