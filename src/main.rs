@@ -1,23 +1,7 @@
 use std::env;
 use std::process::exit;
-use std::error::Error;
-use arboard::Clipboard;
 
-fn get_clipboard_content() -> Result<String, Box<dyn Error>> {
-    let mut clipboard = Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
-    match clipboard.get_text() {
-        Ok(text) => Ok(text),
-        Err(e) => Err(format!("Failed to get clipboard content: {}", e).into())
-    }
-}
-
-fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
-    let mut clipboard = Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
-    match clipboard.set_text(content) {
-        Ok(()) => Ok(()),
-        Err(e) => Err(format!("Failed to set clipboard content: {}", e).into())
-    }
-}
+mod clipboard;
 
 fn read_env_var(name: &str) -> Option<String> {
     env::var(name).ok()
@@ -68,7 +52,7 @@ Environment Variables:
 
 Platform-Specific Details:
     macOS: Uses native pbpaste and pbcopy commands
-    Linux: Supports xclip or wl-copy (Wayland)
+    Linux: Supports wl-copy/wl-paste (Wayland) or xclip (X11)
     Windows: Uses PowerShell commands for clipboard operations
 
 For more information, visit: https://github.com/Akinus21/akclip
@@ -97,7 +81,20 @@ fn main() {
             print_version();
         }
         "get" => {
-            match get_clipboard_content() {
+            // Check for custom get command
+            if let Some(cmd) = read_env_var("AKCLIP_GET_CMD") {
+                match std::process::Command::new(&cmd).output() {
+                    Ok(output) => {
+                        if output.status.success() {
+                            print!("{}", String::from_utf8_lossy(&output.stdout));
+                            exit(0);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+
+            match clipboard::get_clipboard_content() {
                 Ok(content) => println!("{}", content),
                 Err(e) => {
                     eprintln!("Error reading clipboard: {}", e);
@@ -110,8 +107,22 @@ fn main() {
                 eprintln!("Usage: akclip set <content>");
                 exit(1);
             }
+
+            // Check for custom set command
+            if let Some(cmd) = read_env_var("AKCLIP_SET_CMD") {
+                match std::process::Command::new(&cmd).arg(&args[2]).output() {
+                    Ok(output) => {
+                        if output.status.success() {
+                            println!("Clipboard set successfully");
+                            exit(0);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+
             let content = &args[2];
-            match set_clipboard_content(content) {
+            match clipboard::set_clipboard_content(content) {
                 Ok(()) => println!("Clipboard set successfully"),
                 Err(e) => {
                     eprintln!("Error setting clipboard: {}", e);
