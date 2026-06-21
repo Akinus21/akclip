@@ -7,6 +7,11 @@ on:
 
 jobs:
   release:
+    # FIX #1: Skip runs triggered by this workflow's own version-bump commits,
+    # so the bot's "git push origin HEAD:main" doesn't re-trigger the cascade.
+    # Forgejo does NOT honor [skip ci] (that's a GitHub Actions feature), so we
+    # use a unique marker the job-level condition can detect.
+    if: ${{ !contains(github.event.head_commit.message, '[release-bot-skip]') }}
     runs-on: ubuntu-latest
     outputs:
       build_status: ${{ steps.set_status.outputs.build_status }}
@@ -55,7 +60,8 @@ jobs:
           git config --global user.name "DevOps Bot"
           git config --global user.email "devops-bot@akinus21.com"
           git add -A
-          git commit -m "Bump version to $VERSION [skip ci]" || true
+          # FIX #1: use the marker the job-level if: condition checks for.
+          git commit -m "Bump version to $VERSION [release-bot-skip]" || true
           git push origin HEAD:main || true
           
           echo "new_tag=$NEW_TAG" >> $GITHUB_OUTPUT
@@ -168,6 +174,10 @@ jobs:
 
           RESPONSE=""
           RETRY_COUNT=0
+          # FIX #2: disable errexit around the retry loop so curl --fail's
+          # exit code 22 (HTTP error) is captured into CURL_RC instead of
+          # aborting the whole step before the loop can retry.
+          set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "Calling Ollama (attempt $RETRY_COUNT)..."
@@ -185,6 +195,7 @@ jobs:
             echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
             sleep 30
           done
+          set -e
           
           echo "Raw Ollama API Response: $RESPONSE"
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
@@ -259,6 +270,8 @@ jobs:
 
           RESPONSE=""
           RETRY_COUNT=0
+          # FIX #3: same set +e/set -e guard around the release-notes retry loop.
+          set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "Calling Ollama for release notes (attempt $RETRY_COUNT)..."
@@ -276,6 +289,7 @@ jobs:
             echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
             sleep 30
           done
+          set -e
           
           RELEASE_NOTES=$(echo "$RESPONSE" | jq -r '.response')
 
