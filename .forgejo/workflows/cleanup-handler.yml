@@ -6,13 +6,15 @@ on:
 
 jobs:
   cleanup:
-    # Only run if the PR was actually merged, not just closed without merging
-    if: github.event.pull_request.merged == true
+    # Only run if the PR was actually merged AND this was NOT triggered by
+    # the release bot's own version-bump push (which would fire pull_request.closed
+    # if a PR targets main, causing cleanup to run simultaneously with the release).
+    if: ${{ github.event.pull_request.merged == true && !contains(github.event.head_commit.message, '[release-bot-skip]') }}
     runs-on: ubuntu-latest
     steps:
       - name: Close Issue and Delete Branch
         env:
-          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
@@ -26,8 +28,14 @@ jobs:
           
           # 1. Delete the merged branch via Forgejo API
           echo "Deleting branch $BRANCH..."
-          curl -s -X DELETE "http://forgejo:3000/api/v1/repos/$REPO/branches/$BRANCH" \
-            -H "Authorization: token $FORGEJO_TOKEN"
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE \
+            "http://forgejo:3000/api/v1/repos/$REPO/branches/$BRANCH" \
+            -H "Authorization: token $FORGEJO_TOKEN")
+          if [ "$HTTP_CODE" = "204" ] || [ "$HTTP_CODE" = "404" ]; then
+            echo "Branch $BRANCH deleted (or did not exist)."
+          else
+            echo "Warning: branch delete returned HTTP $HTTP_CODE"
+          fi
             
           # 2. Close the issue and leave a comment
           if [ -n "$ISSUE_NUM" ]; then
