@@ -22,7 +22,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.FORGEGEJOBOT_TOKEN }}
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
           fetch-depth: 0
 
       - name: Calculate Version and Bump Files
@@ -231,7 +231,7 @@ jobs:
         id: set_release_info
         if: env.BUILD_STATUS == 'success'
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEGEJOBOT_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           REPO_FULL: ${{ github.repository }}
           NEW_TAG: ${{ steps.prep_version.outputs.new_tag }}
         run: |
@@ -362,7 +362,7 @@ jobs:
     steps:
       - name: Fetch Release & Asset Info
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEGEJOBOT_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           REPO: ${{ github.repository }}
           NEW_TAG: ${{ needs.release.outputs.new_tag }}
           ARTIFACT_FILE: ${{ needs.release.outputs.artifact_name }}
@@ -431,7 +431,7 @@ jobs:
     steps:
       - name: Tidy Branches and Issues
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEGEJOBOT_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
           echo "=== Tidy Bot Started ==="
