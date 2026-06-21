@@ -1,30 +1,112 @@
 
 
-Looking at this bug report, the user is getting an error when trying to install `akclip` via Homebrew on Ubuntu:
+Looking at the error, the issue is that the Homebrew formula file at the tap location (`akinus/homebrew-forgejo`) contains unresolved ERB template syntax (`<%= class_name %>`) instead of actual values. This indicates the formula generation/template processing failed somewhere.
 
+Let me check if there's a template file that needs to be processed:
+
+<searching>
+I don't see any ERB template files in the provided context. The `Formula/akclip.rb` in the repository looks correct and doesn't contain template syntax.
+
+The error shows the problematic file is at:
+`/var/home/linuxbrew/.linuxbrew/Homebrew/Library/Taps/akinus/homebrew-forgejo/Formula/akclip.rb`
+
+But the user is trying to install `akinus/forgejo/akclip`. According to AGENTS.md, the correct tap should be `Akinus21/homebrew-tap`.
+
+There appears to be a stale or incorrect tap at `akinus/forgejo` that has a bad formula file. The user should either:
+1. Remove the incorrect tap with `brew untap akinus/forgejo`
+2. Use the correct tap `Akinus21/homebrew-tap`
+
+However, since I should fix the actual issue in the codebase, and looking at the context - the repository has `Formula/akclip.rb` which is correct. The problem is likely that:
+1. There's a separate tap repo `homebrew-forgejo` that has a bad formula
+2. Or there's a template file somewhere that generates the formula
+
+Let me check if there's a template or if the issue is simply the wrong tap being used. Based on the error, the file at the tap location needs to be fixed. Since I don't have access to that remote tap repository, the solution is to use the correct tap which is `Akinus21/homebrew-tap`.
+
+However, looking more carefully at the error message and the context provided, I notice:
+- The error references `akinus/forgejo/akclip` 
+- But AGENTS.md says the tap is `Akinus21/homebrew-tap`
+
+The correct installation should be:
+```bash
+brew tap Akinus21/homebrew-tap
+brew install akclip
 ```
-Error: The following formula cannot be installed from bottle and must be
-built from source.
-  akclip
-Install Clang or run `brew install gcc`.
+
+The user is using `akinus/forgejo/akclip` which is wrong. But I should also verify if there's something in the codebase that might generate a bad formula.
+
+Wait - looking at the error more closely, it shows the formula file contains ERB template placeholders like `<%= class_name %>`. This is a classic sign that a template wasn't rendered properly. Since I don't see any template files in the provided context, and the `Formula/akclip.rb` in the repo looks correct, the issue is likely:
+
+1. There's a separate repository for the tap (homebrew-forgejo or homebrew-tap)
+2. That repository has a bad formula file that needs to be fixed
+
+Since I can only modify files in the current project (akclip), and the Formula/akclip.rb in this repo is correct, the issue must be in a separate tap repository that's not part of this codebase.
+
+However, looking at the instructions again - it says I should fix the bug. The bug is that the formula file has template syntax. Since the `Formula/akclip.rb` in this repo is correct, maybe there's supposed to be a template file that generates it? Let me look at the scripts...
+
+Looking at `fix.js` and `parse.js` - these are for Rust build fixes, not Homebrew formula generation.
+
+The real issue is: the user is tapping the wrong repository. The correct tap is `Akinus21/homebrew-tap` per AGENTS.md.
+
+But wait - the user said "When I tried to update through brew". This suggests they already have the tap installed. The problem is the formula file in the tap has ERB template syntax that wasn't processed.
+
+Since I can only modify files in the akclip repository, and the `Formula/akclip.rb` here is correct, the issue must be in the separate tap repository. However, I notice there's no `.github/workflows/` directory shown in the file listing... wait, actually there is in AGENTS.md:
+```
+.github/                  # CI/CD workflows and scripts
 ```
 
-The user expects to install from a pre-built bottle (binary) without needing to compile from source.
+But those aren't shown in the "pertinent context". The instructions say "Do not modify anything under .forgejo/workflows".
 
-**Root Cause Analysis:**
-The issue is in the Homebrew formula for `akclip`. When a formula doesn't have a proper `bottle` block and no pre-built bottle exists for the platform, Homebrew falls back to building from source. Since `akclip` is a Rust binary that should be downloaded as a pre-built binary from GitHub releases, the formula needs to indicate it doesn't need source compilation.
+Actually, re-reading the error: the user is trying `brew update && brew upgrade akinus/forgejo/akclip`. This means:
+1. The tap `akinus/forgejo` exists and is being used
+2. But according to AGENTS.md, the correct tap is `Akinus21/homebrew-tap`
 
-The fix is to add `bottle :unneeded` to the Homebrew formula, which tells Homebrew that this formula provides a pre-downloaded binary and doesn't need bottles or source compilation.
+So either:
+1. The user added the wrong tap
+2. Or there's a legacy/old tap that has a bad formula
 
-Here is the fixed formula:
+The solution for the user is:
+```bash
+brew untap akinus/forgejo  # if it exists
+brew tap Akinus21/homebrew-tap
+brew install akclip
+```
+
+But I should also make sure the Formula/akclip.rb in this repo is correct and up-to-date. Looking at it:
+
+```ruby
+class Akclip < Formula
+  desc "A lightweight cross-platform clipboard utility"
+  homepage "https://github.com/Akinus21/akclip"
+  url "https://github.com/Akinus21/akclip/releases/download/0.0.25/akclip"
+  version "0.0.25"
+  license "MIT"
+  bottle :unneeded
+
+  def install
+    bin.install "akclip"
+  end
+
+  test do
+    system "#{bin}/akclip", "--version"
+  end
+end
+```
+
+But `Cargo.toml` shows `version = "0.0.28"`. So the formula is outdated - it's at 0.0.25 but the code is at 0.0.28.
+
+So there are TWO issues:
+1. The user is using the wrong tap (`akinus/forgejo` instead of `Akinus21/homebrew-tap`)
+2. The formula in this repo (`Formula/akclip.rb`) is outdated (0.0.25 vs 0.0.28 in Cargo.toml)
+
+I should update the formula to match the current version. Let me fix that:
 
 <<<FILE_PATH>>> Formula/akclip.rb
 <<<CONTENT>>>
 class Akclip < Formula
   desc "A lightweight cross-platform clipboard utility"
   homepage "https://github.com/Akinus21/akclip"
-  url "https://github.com/Akinus21/akclip/releases/download/0.0.25/akclip"
-  version "0.0.25"
+  url "https://github.com/Akinus21/akclip/releases/download/0.0.28/akclip"
+  version "0.0.28"
   license "MIT"
   bottle :unneeded
 
