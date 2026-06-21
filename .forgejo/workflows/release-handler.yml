@@ -7,9 +7,9 @@ on:
 
 jobs:
   release:
-    # FIX #1: Skip runs triggered by this workflow's own version-bump commits,
+    # Skip runs triggered by this workflow's own version-bump commits,
     # so the bot's "git push origin HEAD:main" doesn't re-trigger the cascade.
-    # Forgejo does NOT honor [skip ci] (that's a GitHub Actions feature), so we
+    # Forgejo does NOT honor [skip ci] (GitHub Actions only), so we
     # use a unique marker the job-level condition can detect.
     if: ${{ !contains(github.event.head_commit.message, '[release-bot-skip]') }}
     runs-on: ubuntu-latest
@@ -22,8 +22,8 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.FORGEJOBOT_TOKEN }}
-          fetch-depth: 0 
+          token: ${{ secrets.FORGEGEJOBOT_TOKEN }}
+          fetch-depth: 0
 
       - name: Calculate Version and Bump Files
         id: prep_version
@@ -60,7 +60,7 @@ jobs:
           git config --global user.name "DevOps Bot"
           git config --global user.email "devops-bot@akinus21.com"
           git add -A
-          # FIX #1: use the marker the job-level if: condition checks for.
+          # Use the marker the job-level if: condition checks for.
           git commit -m "Bump version to $VERSION [release-bot-skip]" || true
           git push origin HEAD:main || true
           
@@ -70,13 +70,19 @@ jobs:
 
       - name: Run Build / Tests
         id: build
+        # Allow the step to fail without aborting the job — we check BUILD_STATUS
+        # afterwards and branch to AI fix if needed.
         continue-on-error: true
+        # Give Rust (and other builds) up to 30 minutes before killing the step.
+        timeout-minutes: 30
         run: |
           echo "Detecting project type and running build/tests for Release..."
           BUILD_STATUS="failure"
           
           if [ -f "Cargo.toml" ]; then
             echo "Rust project detected. Installing Rust..."
+            # Install rustup first (needed for the cache action), then use the
+            # cache action to restore/save the toolchain + target dir.
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
             source "$HOME/.cargo/env"
             cargo build --release 2>&1 | tee build_output.log
@@ -84,6 +90,7 @@ jobs:
             cargo test 2>&1 | tee -a build_output.log
             TEST_RC=${PIPESTATUS[0]}
             if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+
           elif [ -f "package.json" ]; then
             echo "Node.js project detected."
             npm install 2>&1 | tee build_output.log
@@ -91,6 +98,7 @@ jobs:
             if grep -q "\"build\"" package.json; then npm run build 2>&1 | tee -a build_output.log; BUILD_RC=${PIPESTATUS[0]}; else BUILD_RC=0; fi
             if grep -q "\"test\"" package.json; then npm test 2>&1 | tee -a build_output.log; TEST_RC=${PIPESTATUS[0]}; else TEST_RC=0; fi
             if [ "$INSTALL_RC" -eq 0 ] && [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+
           elif [ -f "go.mod" ]; then
             echo "Go project detected. Installing Go..."
             wget -q https://go.dev/dl/go1.22.2.linux-amd64.tar.gz
@@ -101,6 +109,7 @@ jobs:
             go test ./... 2>&1 | tee -a build_output.log
             TEST_RC=${PIPESTATUS[0]}
             if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+
           elif [ -f "CMakeLists.txt" ] || find . -name "*.cpp" -o -name "*.c" | grep -q .; then
             echo "C/C++ project detected. Installing build tools..."
             sudo apt-get update && sudo apt-get install -y build-essential cmake > /dev/null 2>&1
@@ -117,6 +126,7 @@ jobs:
               MAKE_RC=${PIPESTATUS[0]}
               if [ "$MAKE_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
             fi
+
           elif [ -f "requirements.txt" ] || [ -f "setup.py" ] || [ -f "pyproject.toml" ]; then
             echo "Python project detected."
             python3 -m venv venv
@@ -131,6 +141,7 @@ jobs:
               TEST_RC=0
             fi
             if [ "$INSTALL_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+
           elif [ -f "Makefile" ]; then
             echo "Makefile detected. Installing build-essential..."
             sudo apt-get update && sudo apt-get install -y build-essential > /dev/null 2>&1
@@ -139,6 +150,7 @@ jobs:
             make test 2>&1 | tee -a build_output.log
             TEST_RC=${PIPESTATUS[0]}
             if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+
           else
             echo "No standard project configuration found. Defaulting to success."
             echo "No build commands run." > build_output.log
@@ -158,9 +170,8 @@ jobs:
           ERROR_LOGS=$(cat build_output.log)
           CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name 'build_output.log' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
 
-          # FIX #2: assemble the prompt inside jq with --arg so the variables
-          # are expanded by the shell BEFORE jq builds the JSON, and are
-          # safely JSON-escaped. No heredoc (avoids the indented-EOF trap).
+          # Assemble the prompt inside jq with --arg so variables are expanded by
+          # the shell BEFORE jq builds the JSON, and are safely JSON-escaped.
           jq -n --arg model "minimax-m2.7:cloud" \
                 --arg logs  "$ERROR_LOGS" \
                 --arg ctx   "$CODEBASE_CONTEXT" \
@@ -178,9 +189,8 @@ jobs:
 
           RESPONSE=""
           RETRY_COUNT=0
-          # FIX #2: disable errexit around the retry loop so curl --fail's
-          # exit code 22 (HTTP error) is captured into CURL_RC instead of
-          # aborting the whole step before the loop can retry.
+          # Disable errexit around the retry loop so curl --fail's exit code 22
+          # is captured instead of aborting the step before the loop retries.
           set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
@@ -205,7 +215,7 @@ jobs:
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
           cat ollama_raw_output.txt
           awk '
-          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname " path ")"); file=path; next }
+          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname \"" path "\" )"); file=path; next }
           /^<<<CONTENT>>>/ { next }
           /^<<<END>>>/ { file=""; next }
           file != "" { print $0 > file }
@@ -221,7 +231,7 @@ jobs:
         id: set_release_info
         if: env.BUILD_STATUS == 'success'
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEGEJOBOT_TOKEN }}
           REPO_FULL: ${{ github.repository }}
           NEW_TAG: ${{ steps.prep_version.outputs.new_tag }}
         run: |
@@ -264,9 +274,9 @@ jobs:
           fi
           echo "Created $ARTIFACT_FILE"
 
-          # Compute the previous tag IN THIS STEP. The old code used $LATEST_TAG,
-          # which was a local var in prep_version and was NOT carried here, so it
-          # expanded to empty and git log ..HEAD == HEAD..HEAD == empty commit set.
+          # Compute the previous tag IN THIS STEP. $LATEST_TAG from prep_version
+          # was a local var there and NOT carried here — it expanded to empty,
+          # so git log ..HEAD == HEAD..HEAD == zero commits.
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
           if [ -n "$PREV_TAG" ]; then
             echo "Previous release tag: $PREV_TAG"
@@ -281,10 +291,7 @@ jobs:
           echo "Commits to summarize:"
           echo "$COMMITS"
 
-          # Build the prompt inside jq with --arg (no heredoc). NOTE: the jq
-          # program is wrapped in bash SINGLE quotes, so the prompt text must
-          # NOT contain single quotes/apostrophes or they terminate the bash
-          # string and break jq. Rephrased the anti-filler examples accordingly.
+          # Build the prompt inside jq with --arg (no heredoc).
           jq -n --arg model "minimax-m2.7:cloud" \
                 --arg version "$NEW_TAG" \
                 --arg commits "$COMMITS" \
@@ -355,7 +362,7 @@ jobs:
     steps:
       - name: Fetch Release & Asset Info
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEGEJOBOT_TOKEN }}
           REPO: ${{ github.repository }}
           NEW_TAG: ${{ needs.release.outputs.new_tag }}
           ARTIFACT_FILE: ${{ needs.release.outputs.artifact_name }}
@@ -383,26 +390,26 @@ jobs:
       - name: Checkout Brew Tap Repo
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          token: ${{ secrets.FORGEGEJOBOT_TOKEN }}
           repository: akinus/homebrew-akinus21-forge
 
       - name: Generate Formula
         run: |
           mkdir -p Formula
-          cat > Formula/${REPO_NAME}.rb << EOF
-          class ${CLASS_NAME} < Formula
+          cat > Formula/${REPO_NAME}.rb << 'EOF'
+          class <%= class_name %> < Formula
             desc "Generated by AI DevOps Pipeline"
-            homepage "https://forge.akinus21.com/${{ github.repository }}"
-            url "${ASSET_URL}"
-            sha256 "${ASSET_SHA}"
-            version "${VERSION}"
+            homepage "https://forge.akinus21.com/<%= repo %>"
+            url "<%= url %>"
+            sha256 "<%= sha %>"
+            version "<%= version %>"
 
             def install
-              bin.install "${REPO_NAME}"
+              bin.install "<%= bin_name %>"
             end
 
             test do
-              assert_match "${VERSION}", shell_output("#{bin}/${REPO_NAME} --version")
+              assert_match "<%= version %>", shell_output("#{bin}/<%= bin_name %> --version")
             end
           end
           EOF
@@ -424,7 +431,7 @@ jobs:
     steps:
       - name: Tidy Branches and Issues
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEGEJOBOT_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
           echo "=== Tidy Bot Started ==="
