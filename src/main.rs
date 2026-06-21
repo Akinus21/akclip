@@ -3,35 +3,20 @@ use std::process::exit;
 use std::error::Error;
 use arboard::Clipboard;
 
-pub struct ClipboardManager {
-    clipboard: Clipboard,
-}
-
-impl ClipboardManager {
-    pub fn new() -> Result<Self, Box<dyn Error>> {
-        let clipboard = Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
-        Ok(ClipboardManager { clipboard })
-    }
-
-    pub fn get_content(&mut self) -> Result<String, Box<dyn Error>> {
-        let content = self.clipboard.get_text().map_err(|e| format!("Failed to get clipboard content: {}", e))?;
-        Ok(content)
-    }
-
-    pub fn set_content(&mut self, content: &str) -> Result<(), Box<dyn Error>> {
-        self.clipboard.set_text(content).map_err(|e| format!("Failed to set clipboard content: {}", e))?;
-        Ok(())
-    }
-}
-
 fn get_clipboard_content() -> Result<String, Box<dyn Error>> {
-    let mut manager = ClipboardManager::new()?;
-    manager.get_content()
+    let mut clipboard = Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
+    match clipboard.get_text() {
+        Ok(text) => Ok(text),
+        Err(e) => Err(format!("Failed to get clipboard content: {}", e).into())
+    }
 }
 
 fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
-    let mut manager = ClipboardManager::new()?;
-    manager.set_content(content)
+    let mut clipboard = Clipboard::new().map_err(|e| format!("Failed to initialize clipboard: {}", e))?;
+    match clipboard.set_text(content) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(format!("Failed to set clipboard content: {}", e).into())
+    }
 }
 
 fn read_env_var(name: &str) -> Option<String> {
