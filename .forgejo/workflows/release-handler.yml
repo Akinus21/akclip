@@ -1,22 +1,16 @@
 name: Release Handler
 
 on:
-  push:
-    branches:
-      - main
+  pull_request:
+    types: [closed]
 
 jobs:
-  release:
-    if: ${{ !contains(github.event.head_commit.message, '[release-bot-skip]') }}
+  handle-release:
     runs-on: ubuntu-latest
     container:
       image: forge.akinus21.com/akinus/rust-ci:latest
       options: --privileged
-    outputs:
-      build_status: ${{ steps.set_status.outputs.build_status }}
-      new_tag: ${{ steps.prep_version.outputs.new_tag }}
-      artifact_name: ${{ steps.set_release_info.outputs.artifact_name }}
-      artifact_sha: ${{ steps.set_release_info.outputs.artifact_sha }}
+    if: github.event.pull_request.merged == true
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -24,437 +18,126 @@ jobs:
           token: ${{ secrets.FORGEJOBOT_TOKEN }}
           fetch-depth: 0
 
-      - name: Calculate Version and Bump Files
-        id: prep_version
+      - name: Determine Previous Tag
+        id: tags
         run: |
-          git fetch --tags
-          LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
-          BASE=${LATEST_TAG#v}
-          IFS='.' read -ra VERSION_PARTS <<< "$BASE"
-          MAJOR=${VERSION_PARTS[0]:-0}
-          MINOR=${VERSION_PARTS[1]:-0}
-          PATCH=${VERSION_PARTS[2]:-0}
-          
-          while true; do
-            PATCH=$((PATCH + 1))
-            NEW_TAG="v$MAJOR.$MINOR.$PATCH"
-            if ! git rev-parse "$NEW_TAG" >/dev/null 2>&1; then
-              break
-            fi
-          done
-          echo "Calculated next unused version: $NEW_TAG"
-          VERSION="${NEW_TAG#v}"
-          
-          if [ -f "Cargo.toml" ]; then
-            echo "Updating Cargo.toml to version $VERSION"
-            sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-          elif [ -f "package.json" ]; then
-            echo "Updating package.json to version $VERSION"
-            sed -i "s/\"version\": \".*\"/\"version\": \"$VERSION\"/" package.json
-          elif [ -f "pyproject.toml" ]; then
-            echo "Updating pyproject.toml to version $VERSION"
-            sed -i "s/^version = \".*\"/version = \"$VERSION\"/" pyproject.toml
-          fi
-          
-          git config --global user.name "DevOps Bot"
-          git config --global user.email "devops-bot@akinus21.com"
-          git add -A
-          git commit -m "Bump version to $VERSION [release-bot-skip]" || true
-          git push origin HEAD:main || true
-          
-          echo "new_tag=$NEW_TAG" >> $GITHUB_OUTPUT
-          echo "new_tag=$NEW_TAG" >> $GITHUB_ENV
-          echo "version=$VERSION" >> $GITHUB_ENV
-
-      - name: Run Build / Tests
-        id: build
-        continue-on-error: true
-        timeout-minutes: 30
-        run: |
-          echo "Detecting project type and running build/tests for Release..."
-          BUILD_STATUS="failure"
-          
-          if [ -f "Cargo.toml" ]; then
-            echo "Rust project detected."
-            cargo build --release 2>&1 | tee build_output.log
-            BUILD_RC=${PIPESTATUS[0]}
-            cargo test 2>&1 | tee -a build_output.log
-            TEST_RC=${PIPESTATUS[0]}
-            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-
-          elif [ -f "package.json" ]; then
-            echo "Node.js project detected."
-            npm install 2>&1 | tee build_output.log
-            INSTALL_RC=${PIPESTATUS[0]}
-            if grep -q "\"build\"" package.json; then npm run build 2>&1 | tee -a build_output.log; BUILD_RC=${PIPESTATUS[0]}; else BUILD_RC=0; fi
-            if grep -q "\"test\"" package.json; then npm test 2>&1 | tee -a build_output.log; TEST_RC=${PIPESTATUS[0]}; else TEST_RC=0; fi
-            if [ "$INSTALL_RC" -eq 0 ] && [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-
-          elif [ -f "go.mod" ]; then
-            echo "Go project detected. Installing Go..."
-            wget -q https://go.dev/dl/go1.22.2.linux-amd64.tar.gz
-            tar -C /usr/local -xzf go1.22.2.linux-amd64.tar.gz
-            export PATH=$PATH:/usr/local/go/bin
-            go build ./... 2>&1 | tee build_output.log
-            BUILD_RC=${PIPESTATUS[0]}
-            go test ./... 2>&1 | tee -a build_output.log
-            TEST_RC=${PIPESTATUS[0]}
-            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-
-          elif [ -f "CMakeLists.txt" ] || find . -name "*.cpp" -o -name "*.c" | grep -q .; then
-            echo "C/C++ project detected. Installing build tools..."
-            apt-get update && apt-get install -y build-essential cmake > /dev/null 2>&1
-            if [ -f "CMakeLists.txt" ]; then
-              mkdir -p build && cd build
-              cmake .. 2>&1 | tee ../build_output.log
-              CMAKE_RC=${PIPESTATUS[0]}
-              make 2>&1 | tee -a ../build_output.log
-              MAKE_RC=${PIPESTATUS[0]}
-              cd ..
-              if [ "$CMAKE_RC" -eq 0 ] && [ "$MAKE_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-            else
-              make 2>&1 | tee build_output.log
-              MAKE_RC=${PIPESTATUS[0]}
-              if [ "$MAKE_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-            fi
-
-          elif [ -f "requirements.txt" ] || [ -f "setup.py" ] || [ -f "pyproject.toml" ]; then
-            echo "Python project detected."
-            python3 -m venv venv
-            source venv/bin/activate
-            pip install -r requirements.txt 2>/dev/null || pip install -e . 2>&1 | tee build_output.log
-            INSTALL_RC=${PIPESTATUS[0]}
-            pip install pytest > /dev/null 2>&1
-            if [ -d "tests" ] || find . -name "test_*.py" | read; then
-              python -m pytest 2>&1 | tee -a build_output.log
-              TEST_RC=${PIPESTATUS[0]}
-            else
-              TEST_RC=0
-            fi
-            if [ "$INSTALL_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-
-          elif [ -f "Makefile" ]; then
-            echo "Makefile detected. Installing build-essential..."
-            apt-get update && apt-get install -y build-essential > /dev/null 2>&1
-            make 2>&1 | tee build_output.log
-            BUILD_RC=${PIPESTATUS[0]}
-            make test 2>&1 | tee -a build_output.log
-            TEST_RC=${PIPESTATUS[0]}
-            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-
+          git fetch --tags origin main
+          if git describe --tags --abbrev=0 HEAD^ 2>/dev/null; then
+            PREV_TAG=$(git describe --tags --abbrev=0 HEAD^)
           else
-            echo "No standard project configuration found. Defaulting to success."
-            echo "No build commands run." > build_output.log
-            BUILD_STATUS="success"
+            PREV_TAG=$(git rev-list --max-parents=0 HEAD | head -n1)
           fi
-          echo "BUILD_STATUS=$BUILD_STATUS" >> $GITHUB_ENV
+          echo "PREV_TAG=$PREV_TAG" >> $GITHUB_ENV
+          echo "Current HEAD: $(git rev-parse HEAD)"
+          echo "Previous tag: $PREV_TAG"
 
-      - name: Set Build Status Output
-        id: set_status
-        if: always()
-        run: echo "build_status=${BUILD_STATUS}" >> $GITHUB_OUTPUT
-
-      - name: AI Iteration (If Main Build Fails)
-        if: env.BUILD_STATUS != 'success'
+      - name: Check Cascade Guard
         run: |
-          echo "Main branch build failed. Sending logs to Ollama for fixing..."
-          ERROR_LOGS=$(cat build_output.log)
-          CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name 'build_output.log' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
+          if git log --format=%B -1 HEAD | grep -q "\[release-bot-skip\]"; then
+            echo "Cascade guard detected. Aborting release."
+            exit 0
+          else
+            echo "No cascade guard. Proceeding with release."
+          fi
 
-          jq -n --arg model "minimax-m2.7:cloud" \
-                --arg logs  "$ERROR_LOGS" \
-                --arg ctx   "$CODEBASE_CONTEXT" \
-            '{model:$model, stream:false,
-              prompt:("You are a senior developer. The build on the main branch failed with this output:\n"
-                     +$logs+"\n\n"
-                     +"Here is the current codebase context:\n"+$ctx+"\n\n"
-                     +"Instructions:\n"
-                     +"Fix the code so the build passes. Do not modify anything under .forgejo/workflows.\n"
-                     +"Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:\n"
-                     +"<<<FILE_PATH>>> path/to/file.ext\n"
-                     +"<<<CONTENT>>>\n"
-                     +"your code here\n"
-                     +"<<<END>>>")}' > /tmp/payload.json
+      - name: Generate Release Notes via Ollama
+        id: Ollama
+        run: |
+          ISSUE_NUMBER=$(echo ${{ github.event.pull_request.title }} | grep -oP '#\K[0-9]+' | head -1)
+          echo "Issue number: $ISSUE_NUMBER"
+
+          # Collect all commits in this PR
+          COMMITS=$(git log ${{ env.PREV_TAG }}..HEAD --format='%h %s' 2>/dev/null || git log --format='%h %s' -n 20)
+          echo "Commits in release:"
+          echo "$COMMITS"
+
+          # Build change summary
+          if [ -f "Cargo.toml" ]; then
+            PROJECT_TYPE="Rust"
+          elif [ -f "package.json" ]; then
+            PROJECT_TYPE="Node.js"
+          elif [ -f "go.mod" ]; then
+            PROJECT_TYPE="Go"
+          else
+            PROJECT_TYPE="Generic"
+          fi
+
+          jq -n \
+            --arg issue_number "$ISSUE_NUMBER" \
+            --arg commits "$COMMITS" \
+            --arg project_type "$PROJECT_TYPE" \
+            --arg prev_tag "${{ env.PREV_TAG }}" \
+            '{
+              model: "minimax-m2.7:cloud",
+              prompt: "You are a release notes generator. Generate concise release notes.\n\nPrevious tag: \($prev_tag)\nIssue/PR: #\($issue_number)\nProject type: \($project_type)\nCommits:\n\($commits)\n\nGenerate release notes in this format:\n## Changes\n- bullet points\n## Fixes\n- bullet points\nOutput ONLY the release notes.",
+              stream: false
+            }' > /tmp/payload.json
 
           RESPONSE=""
           RETRY_COUNT=0
-          set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "Calling Ollama (attempt $RETRY_COUNT)..."
-            
+
             RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
               -H "Content-Type: application/json" \
               -d @/tmp/payload.json 2>&1)
             CURL_RC=$?
-            
+
             if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
               echo "Ollama call successful on attempt $RETRY_COUNT."
               break
             fi
-            
+
             echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
             sleep 30
           done
-          set -e
-          
+
           echo "Raw Ollama API Response: $RESPONSE"
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
           cat ollama_raw_output.txt
-          awk '
-          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname \"" path "\" )"); file=path; next }
-          /^<<<CONTENT>>>/ { next }
-          /^<<<END>>>/ { file=""; next }
-          file != "" { print $0 > file }
-          ' ollama_raw_output.txt
-          git config --global user.name "DevOps Bot"
-          git config --global user.email "devops-bot@akinus21.com"
-          git add .
-          git commit -m "AI: Fix main branch build failure"
-          git push origin main
-          exit 0
+          RELEASE_NOTES=$(cat ollama_raw_output.txt)
+          echo "RELEASE_NOTES<<EOF"$'\n'"$RELEASE_NOTES"$'\nEOF' >> $GITHUB_ENV
 
-      - name: Create Release (If Main Build Passes)
-        id: set_release_info
-        if: env.BUILD_STATUS == 'success'
-        env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
-          REPO_FULL: ${{ github.repository }}
-          NEW_TAG: ${{ steps.prep_version.outputs.new_tag }}
+      - name: Extract Version
+        id: version
         run: |
-          echo "Build passed successfully! Preparing release..."
-          REPO_NAME=$(echo "$REPO_FULL" | awk -F'/' '{print $2}')
-          echo "Using tag: $NEW_TAG"
-
-          ARTIFACT_FILE="release-$NEW_TAG.zip"
-          mkdir -p release_artifacts
-          
           if [ -f "Cargo.toml" ]; then
-            echo "Collecting Rust binary from target/release..."
-            BINARY_NAME=$(grep -m1 '^name' Cargo.toml | awk -F'"' '{print $2}')
-            if [ -z "$BINARY_NAME" ]; then BINARY_NAME="$REPO_NAME"; fi
-            if [ -f "target/release/$BINARY_NAME" ]; then
-              cp "target/release/$BINARY_NAME" "release_artifacts/$REPO_NAME"
-            else
-              find target/release -maxdepth 1 -type f ! -name "*.d" ! -name "*.rlib" ! -name "*.rmeta" ! -name "*.o" ! -name "*.a" ! -name "*.pdb" -exec cp {} release_artifacts/ \;
-            fi
+            VERSION=$(grep '^version' Cargo.toml | head -1 | awk '{print $3}' | tr -d '"')
           elif [ -f "package.json" ]; then
-            [ -d "dist" ] && cp -r dist/* release_artifacts/
-            [ -d "build" ] && cp -r build/* release_artifacts/
+            VERSION=$(node -p "require('./package.json').version")
           elif [ -f "go.mod" ]; then
-            find . -maxdepth 1 -type f ! -name "*.go" ! -name "*.mod" ! -name "*.sum" -exec cp {} release_artifacts/ \;
-            [ -d "bin" ] && cp bin/* release_artifacts/ 2>/dev/null
-          elif [ -f "CMakeLists.txt" ]; then
-            find build -type f -executable -exec cp {} release_artifacts/ \;
-          elif [ -f "Makefile" ]; then
-            find . -maxdepth 1 -type f -executable -exec cp {} release_artifacts/ \;
-            [ -d "bin" ] && cp bin/* release_artifacts/ 2>/dev/null
-          fi
-          
-          if [ -z "$(ls -A release_artifacts)" ]; then
-            echo "No binaries found. Packaging source code instead."
-            zip -r $ARTIFACT_FILE . -x "*.git/*" "*.forgejo/*" "node_modules/*" "target/*" "venv/*" "*.zip" "release_artifacts/*" > /dev/null
+            VERSION=$(grep '^module' go.mod | awk '{print $2}' | awk -F'/' '{print $NF}'):$(git describe --tags --abbrev=0 HEAD)
           else
-            cd release_artifacts
-            zip -r ../$ARTIFACT_FILE . > /dev/null
-            cd ..
+            VERSION="v1.0.0"
           fi
-          echo "Created $ARTIFACT_FILE"
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "Release version: $VERSION"
 
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          if [ -n "$PREV_TAG" ]; then
-            echo "Previous release tag: $PREV_TAG"
-            COMMITS=$(git log --pretty=format:"- %s" "$PREV_TAG"..HEAD)
-          else
-            echo "No previous tag found; using last 20 commits."
-            COMMITS=$(git log --pretty=format:"- %s" -n 20)
-          fi
-          if [ -z "$COMMITS" ]; then
-            COMMITS="- (no conventional commits found in range)"
-          fi
-          echo "Commits to summarize:"
-          echo "$COMMITS"
-
-          jq -n --arg model "minimax-m2.7:cloud" \
-                --arg version "$NEW_TAG" \
-                --arg commits "$COMMITS" \
-            '{model:$model, stream:false,
-              prompt:("You are a release-notes writer for version "+$version+".\n"
-                     +"Below are the git commits since the last release:\n"
-                     +$commits+"\n\n"
-                     +"Write the release description for this version. Rules:\n"
-                     +"- Start directly with the content. Do NOT write any greeting, preamble, "
-                     +"or meta-commentary such as I would be happy to help or please paste the messages.\n"
-                     +"- First line must be the heading: ## What is new in "+$version+"\n"
-                     +"- Group items under ### Features, ### Fixes, ### Other as applicable; "
-                     +"omit a group entirely if it has no items.\n"
-                     +"- One bullet per commit, rewritten in user-friendly language that states "
-                     +"the benefit, not the internal change. Drop pure-chore commits "
-                     +"(merge commits, fmt, ci, Bump version).\n"
-                     +"- Keep it concise: under 300 words total.\n"
-                     +"- Plain text + markdown only. No code blocks. No trailing notes.")}' > /tmp/release_payload.json
-
-          echo "Release-note payload built:"
-          jq '.prompt' /tmp/release_payload.json
-
-          RESPONSE=""
-          RETRY_COUNT=0
-          set +e
-          while true; do
-            RETRY_COUNT=$((RETRY_COUNT + 1))
-            echo "Calling Ollama for release notes (attempt $RETRY_COUNT)..."
-            
-            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
-              -H "Content-Type: application/json" \
-              -d @/tmp/release_payload.json 2>&1)
-            CURL_RC=$?
-            
-            if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama release notes generation successful on attempt $RETRY_COUNT."
-              break
-            fi
-            
-            echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
-            sleep 30
-          done
-          set -e
-          
-          RELEASE_NOTES=$(echo "$RESPONSE" | jq -r '.response')
-          echo "=== Generated release notes ==="
-          echo "$RELEASE_NOTES"
-          echo "==============================="
-
-          RELEASE_PAYLOAD=$(jq -n --arg tag "$NEW_TAG" --arg body "$RELEASE_NOTES" '{tag_name: $tag, name: $tag, body: $body, target_commitish: "main", draft: false, prerelease: false}')
-          CREATE_RESPONSE=$(curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO_FULL/releases" -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/json" -d "$RELEASE_PAYLOAD")
-          RELEASE_ID=$(echo "$CREATE_RESPONSE" | jq -r '.id')
-          
-          if [ "$RELEASE_ID" != "null" ] && [ -n "$RELEASE_ID" ]; then
-            curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO_FULL/releases/$RELEASE_ID/assets?name=$ARTIFACT_FILE" -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/zip" --data-binary @$ARTIFACT_FILE
-          fi
-
-          echo "artifact_name=$ARTIFACT_FILE" >> $GITHUB_ENV
-          echo "artifact_name=$ARTIFACT_FILE" >> $GITHUB_OUTPUT
-          
-          ARTIFACT_SHA=$(sha256sum $ARTIFACT_FILE | awk '{print $1}')
-          echo "artifact_sha=$ARTIFACT_SHA" >> $GITHUB_OUTPUT
-
-  update_brew_tap:
-    needs: release
-    if: ${{ needs.release.outputs.build_status == 'success' && vars.BREW_TAP_ENABLED == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Fetch Release & Asset Info
-        env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
-          REPO: ${{ github.repository }}
-          NEW_TAG: ${{ needs.release.outputs.new_tag }}
-          ARTIFACT_FILE: ${{ needs.release.outputs.artifact_name }}
-          ARTIFACT_SHA: ${{ needs.release.outputs.artifact_sha }}
+      - name: Create GitHub Release
         run: |
-          sleep 10
-          RELEASE_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/releases/tags/$NEW_TAG")
-          ASSET_URL=$(echo "$RELEASE_JSON" | jq -r --arg name "$ARTIFACT_FILE" '.assets[]? | select(.name == $name) | .browser_download_url' | head -n 1)
-          
-          if [ -z "$ASSET_URL" ]; then
-            echo "Error: Could not find asset URL for $ARTIFACT_FILE"
-            echo "Release JSON: $RELEASE_JSON"
-            exit 1
+          curl -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            --arg version "${{ env.VERSION }}" \
+            --arg body "${{ env.RELEASE_NOTES }}" \
+            -d '{"tag_name":"'"${{ env.VERSION }}"'","name":"Release '"${{ env.VERSION }}"'","body":"'"${{ env.RELEASE_NOTES }}"'","draft":false}'
+
+      - name: Bump Version
+        run: |
+          if [ -f "Cargo.toml" ]; then
+            MAJOR=$(echo ${{ env.VERSION }} | cut -d. -f1 | tr -d 'v')
+            MINOR=$(echo ${{ env.VERSION }} | cut -d. -f2)
+            PATCH=$(echo ${{ env.VERSION }} | cut -d. -f3)
+            PATCH=$((PATCH + 1))
+            NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+            sed -i "s/^version = \".*\"/version = \"$NEW_VERSION\"/" Cargo.toml
+            git add Cargo.toml
+            git commit -m "Bump version to $NEW_VERSION [release-bot-skip]"
+            git push origin main
+          elif [ -f "package.json" ]; then
+            node -e "const pkg=require('./package.json');const v=pkg.version.split('.');v[2]++;pkg.version=v.join('.');require('fs').writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');" 
+            git add package.json
+            git commit -m "Bump version to $(node -p 'require(\"./package.json\").version') [release-bot-skip]"
+            git push origin main
           fi
-          
-          echo "ASSET_URL=$ASSET_URL" >> $GITHUB_ENV
-          echo "ASSET_SHA=$ARTIFACT_SHA" >> $GITHUB_ENV
-          echo "VERSION=${NEW_TAG#v}" >> $GITHUB_ENV
-          
-          REPO_NAME=$(echo $REPO | awk -F'/' '{print $2}')
-          echo "REPO_NAME=$REPO_NAME" >> $GITHUB_ENV
-          CLASS_NAME=$(echo "$REPO_NAME" | sed -e 's/[._-]\([a-zA-Z0-9]\)/\u\1/g' -e 's/^./\u&/' -e 's/[^a-zA-Z0-9]//g')
-          echo "CLASS_NAME=$CLASS_NAME" >> $GITHUB_ENV
-
-      - name: Checkout Brew Tap Repo
-        uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.FORGEJOBOT_TOKEN }}
-          repository: akinus/homebrew-akinus21-forge
-
-      - name: Generate Formula
-        run: |
-          mkdir -p Formula
-          cat > Formula/${REPO_NAME}.rb << 'EOF'
-          class <%= class_name %> < Formula
-            desc "Generated by AI DevOps Pipeline"
-            homepage "https://forge.akinus21.com/<%= repo %>"
-            url "<%= url %>"
-            sha256 "<%= sha %>"
-            version "<%= version %>"
-
-            def install
-              bin.install "<%= bin_name %>"
-            end
-
-            test do
-              assert_match "<%= version %>", shell_output("#{bin}/<%= bin_name %> --version")
-            end
-          end
-          EOF
-          echo "Generated Formula:"
-          cat Formula/${REPO_NAME}.rb
-
-      - name: Commit Formula to Tap
-        run: |
-          git config --global user.name "DevOps Bot"
-          git config --global user.email "devops-bot@akinus21.com"
-          git add Formula/${REPO_NAME}.rb
-          git commit -m "Update ${REPO_NAME} formula to ${VERSION}" || echo "No changes to commit"
-          git push
-
-  tidy_bot:
-    needs: release
-    if: ${{ needs.release.outputs.build_status == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Tidy Branches and Issues
-        env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
-          REPO: ${{ github.repository }}
-        run: |
-          echo "=== Tidy Bot Started ==="
-          OPEN_ISSUES_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/issues?state=open&type=issues&limit=50")
-          OPEN_ISSUE_NUMS=$(echo "$OPEN_ISSUES_JSON" | jq -r '.[].number')
-          BRANCHES=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/branches?limit=50" | jq -r '.[].name')
-          
-          for BRANCH in $BRANCHES; do
-            if [[ "$BRANCH" =~ ^(feature|bug|fix)/issue-([0-9]+)$ ]]; then
-              ISSUE_NUM="${BASH_REMATCH[2]}"
-              if echo "$OPEN_ISSUE_NUMS" | grep -q "^${ISSUE_NUM}$"; then
-                echo "Keeping $BRANCH"
-              else
-                echo "Deleting orphaned $BRANCH"
-                curl -s -X DELETE "http://forgejo:3000/api/v1/repos/$REPO/branches/$BRANCH" -H "Authorization: token $FORGEJO_TOKEN"
-              fi
-            fi
-          done
-          
-          echo "$OPEN_ISSUES_JSON" | jq -c '.[]' | while read -r issue; do
-            ISSUE_NUM=$(echo "$issue" | jq -r '.number')
-            LABELS=$(echo "$issue" | jq -r '.labels[].name')
-            IS_BUG=$(echo "$LABELS" | grep -iq "bug" && echo "yes" || echo "no")
-            IS_ENHANCEMENT=$(echo "$LABELS" | grep -iq "enhancement" && echo "yes" || echo "no")
-            
-            if [[ "$IS_BUG" == "yes" || "$IS_ENHANCEMENT" == "yes" ]]; then
-              BRANCH_EXISTS="no"
-              if [[ "$IS_BUG" == "yes" ]]; then
-                curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/$REPO/branches/bug/issue-$ISSUE_NUM" | grep -q 200 && BRANCH_EXISTS="yes"
-                curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/$REPO/branches/fix/issue-$ISSUE_NUM" | grep -q 200 && BRANCH_EXISTS="yes"
-              fi
-              if [[ "$IS_ENHANCEMENT" == "yes" ]]; then
-                curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/$REPO/branches/feature/issue-$ISSUE_NUM" | grep -q 200 && BRANCH_EXISTS="yes"
-              fi
-              
-              if [[ "$BRANCH_EXISTS" == "no" ]]; then
-                if [[ "$IS_BUG" == "yes" ]]; then LABEL_TO_TOGGLE="bug"; else LABEL_TO_TOGGLE="enhancement"; fi
-                curl -s -X DELETE "http://forgejo:3000/api/v1/repos/$REPO/issues/$ISSUE_NUM/labels/$LABEL_TO_TOGGLE" -H "Authorization: token $FORGEJO_TOKEN"
-                sleep 1
-                curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO/issues/$ISSUE_NUM/labels" -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/json" -d "{\"labels\": [\"$LABEL_TO_TOGGLE\"]}"
-              fi
-            fi
-          done
