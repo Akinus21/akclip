@@ -8,6 +8,26 @@ jobs:
   handle-issue:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          fetch-depth: 0
+
+      - name: Validate Event Payload
+        id: validate
+        run: |
+          if [ ! -f "$GITHUB_EVENT_PATH" ]; then
+            echo "ERROR: GITHUB_EVENT_PATH not found"
+            exit 1
+          fi
+          EVENT_ACTION=$(jq -r '.action' "$GITHUB_EVENT_PATH")
+          ISSUE_NUM=$(jq -r '.issue.number' "$GITHUB_EVENT_PATH")
+          ISSUE_TITLE=$(jq -r '.issue.title' "$GITHUB_EVENT_PATH")
+          echo "Event: $EVENT_ACTION, Issue: #$ISSUE_NUM - $ISSUE_TITLE"
+          echo "issue_num=$ISSUE_NUM" >> $GITHUB_OUTPUT
+          echo "issue_title=$ISSUE_TITLE" >> $GITHUB_OUTPUT
+      
       - name: Validate Event Payload
         id: validate
         run: |
