@@ -1,4 +1,4 @@
-name: CI Build & AI Iteration
+name: CI Build & Release
 
 on:
   push:
@@ -7,13 +7,23 @@ on:
       - fix/*
       - devops
       - main
+  pull_request:
+    types: [closed]
 
 jobs:
+  # ============================================================
+  # JOB 1: Build & Test
+  # ============================================================
   build:
     runs-on: ubuntu-latest
     container:
       image: forge.akinus21.com/akinus/rust-ci:latest
       options: --privileged
+    outputs:
+      build_status: ${{ env.BUILD_STATUS }}
+      branch_type: ${{ env.BRANCH_TYPE }}
+      pr_target: ${{ env.PR_TARGET }}
+      branch: ${{ env.BRANCH }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -21,7 +31,6 @@ jobs:
           token: ${{ secrets.FORGEJOBOT_TOKEN }}
 
       - name: Detect Branch Type
-        id: branch_type
         run: |
           BRANCH="${GITHUB_REF#refs/heads/}"
           echo "BRANCH=$BRANCH" >> $GITHUB_ENV
@@ -34,11 +43,13 @@ jobs:
             echo "PR_TARGET=main" >> $GITHUB_ENV
           elif [[ "$BRANCH" == main ]]; then
             echo "BRANCH_TYPE=main" >> $GITHUB_ENV
+          else
+            echo "BRANCH_TYPE=unknown" >> $GITHUB_ENV
           fi
           echo "Branch type: ${{ env.BRANCH_TYPE }}, PR target: ${{ env.PR_TARGET }}"
 
       - name: Run Build / Tests
-        id: build
+        id: build_step
         continue-on-error: true
         run: |
           BUILD_STATUS="failure"
@@ -111,46 +122,14 @@ jobs:
             BUILD_STATUS="success"
           fi
           echo "BUILD_STATUS=$BUILD_STATUS" >> $GITHUB_ENV
+          echo "build_status=$BUILD_STATUS" >> $GITHUB_OUTPUT
 
-      - name: Create PR (Issue → Devops OR Devops → Main)
-        if: env.BUILD_STATUS == 'success' && env.BRANCH_TYPE != 'main'
-        run: |
-          BRANCH_NAME="${{ env.BRANCH }}"
-          PR_TARGET="${{ env.PR_TARGET }}"
-          echo "Creating PR: ${BRANCH_NAME} → ${PR_TARGET}"
-          curl -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d "{\"head\": \"$BRANCH_NAME\", \"base\": \"$PR_TARGET\", \"title\": \"AI: Merge $BRANCH_NAME\"}"
-
-      - name: Trigger Release Handler (Main Branch)
-        if: env.BUILD_STATUS == 'success' && env.BRANCH_TYPE == 'main'
-        run: |
-          echo "Main branch build succeeded. Triggering release handler."
-          echo "Creating synthetic PR to fire release-handler.yml..."
-          # Create a synthetic branch and PR to trigger pull_request: closed event
-          SYNTHETIC_BRANCH="release-trigger-$(date +%s)"
-          git checkout -b "$SYNTHETIC_BRANCH"
-          git push origin "$SYNTHETIC_BRANCH" 2>&1
-          
-          # Create PR: synthetic → main (will be immediately closed/merged)
-          curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d "{\"head\": \"$SYNTHETIC_BRANCH\", \"base\": \"main\", \"title\": \"[release-trigger] Trigger release handler\", \"body\": \"Synthetic PR to trigger release. Do not merge.\"}" | jq .
-          
-          echo "Synthetic PR created. Release handler will fire when this PR closes."
-          echo "Cleaning up synthetic branch..."
-          git checkout main
-          git branch -D "$SYNTHETIC_BRANCH"
-
-      - name: AI Iteration (On Any Branch Failure)
+      - name: AI Iteration (On Failure)
         if: env.BUILD_STATUS != 'success'
         run: |
           echo "Build failed on ${{ env.BRANCH_TYPE }} branch. Sending logs to Ollama..."
           ERROR_LOGS=$(cat build_output.log)
           
-          # Gather codebase context: entry points + changed files
           RECENT_FILES=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20)
           ALL_FILES=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' | head -20)
           FILES_TO_CONTEXT=$(echo "$RECENT_FILES $ALL_FILES" | tr ' ' '\n' | sort -u | head -20)
@@ -188,24 +167,20 @@ jobs:
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "Calling Ollama (attempt $RETRY_COUNT)..."
-            
             RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
               -H "Content-Type: application/json" \
               -d @/tmp/payload.json 2>&1)
             CURL_RC=$?
-            
             if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
               echo "Ollama call successful on attempt $RETRY_COUNT."
               break
             fi
-            
             echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
             sleep 30
           done
           
           echo "Raw Ollama API Response: $RESPONSE"
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
-          cat ollama_raw_output.txt
 
           awk '
           /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname \"$path\")"); file=path; next }
@@ -219,3 +194,332 @@ jobs:
           git add .
           git commit -m "AI: Fix build failure on ${{ env.BRANCH }}"
           git push -f origin "${{ env.BRANCH }}"
+
+      - name: Set PR Target Output
+        if: always()
+        run: |
+          echo "branch_type=${{ env.BRANCH_TYPE }}" >> $GITHUB_OUTPUT
+          echo "pr_target=${{ env.PR_TARGET }}" >> $GITHUB_OUTPUT
+          echo "branch=${{ env.BRANCH }}" >> $GITHUB_OUTPUT
+
+  # ============================================================
+  # JOB 2: Create PR — runs after successful build on issue/devops branches
+  # ============================================================
+  create-pr:
+    needs: [build]
+    runs-on: ubuntu-latest
+    if: needs.build.outputs.build_status == 'success' && needs.build.outputs.branch_type != 'main'
+    steps:
+      - name: Create Pull Request
+        run: |
+          BRANCH_NAME="${{ needs.build.outputs.branch }}"
+          PR_TARGET="${{ needs.build.outputs.pr_target }}"
+          echo "Creating PR: ${BRANCH_NAME} → ${PR_TARGET}"
+          curl -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "{\"head\": \"$BRANCH_NAME\", \"base\": \"$PR_TARGET\", \"title\": \"AI: Merge $BRANCH_NAME\"}"
+
+  # ============================================================
+  # JOB 3: Release — runs after successful build on main only
+  # ============================================================
+  release:
+    needs: [build]
+    runs-on: ubuntu-latest
+    container:
+      image: forge.akinus21.com/akinus/rust-ci:latest
+      options: --privileged
+    if: needs.build.outputs.build_status == 'success' && needs.build.outputs.branch_type == 'main'
+    outputs:
+      build_status: ${{ env.BUILD_STATUS }}
+      new_tag: ${{ env.VERSION }}
+      artifact_name: ${{ env.ARTIFACT_NAME }}
+      artifact_sha: ${{ env.ARTIFACT_SHA }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          fetch-depth: 0
+
+      - name: Determine Previous Tag
+        run: |
+          git fetch --tags origin main
+          if git describe --tags --abbrev=0 HEAD^ 2>/dev/null; then
+            PREV_TAG=$(git describe --tags --abbrev=0 HEAD^)
+          else
+            PREV_TAG=$(git rev-list --max-parents=0 HEAD | head -n1)
+          fi
+          echo "PREV_TAG=$PREV_TAG" >> $GITHUB_ENV
+          echo "Previous tag: $PREV_TAG"
+
+      - name: Check Cascade Guard
+        run: |
+          if git log --format=%B -1 HEAD | grep -q "\[release-bot-skip\]"; then
+            echo "Cascade guard detected. Aborting release."
+            exit 0
+          else
+            echo "No cascade guard. Proceeding with release."
+          fi
+
+      - name: Extract Version
+        run: |
+          if [ -f "Cargo.toml" ]; then
+            VERSION=$(grep '^version' Cargo.toml | head -1 | awk '{print $3}' | tr -d '"')
+          elif [ -f "package.json" ]; then
+            VERSION=$(node -p "require('./package.json').version")
+          elif [ -f "go.mod" ]; then
+            VERSION=$(grep '^module' go.mod | awk '{print $2}' | awk -F'/' '{print $NF}'):$(git describe --tags --abbrev=0 HEAD)
+          else
+            VERSION="v1.0.0"
+          fi
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "RELEASE_VERSION=$VERSION" >> $GITHUB_ENV
+          echo "Release version: $VERSION"
+
+      - name: Build Release Artifact
+        run: |
+          mkdir -p dist
+          if [ -f "Cargo.toml" ]; then
+            cargo build --release 2>&1
+            STRIPPED_NAME=$(grep '^name' Cargo.toml | head -1 | awk '{print $3}' | tr -d '"')
+            if [ -f "target/release/$STRIPPED_NAME" ]; then
+              zip "dist/${STRIPPED_NAME}_${VERSION}_linux_amd64.zip" "target/release/$STRIPPED_NAME"
+            fi
+          elif [ -f "package.json" ]; then
+            npm run build 2>/dev/null || true
+            if [ -d "dist" ]; then
+              zip -r "dist/release_${VERSION}.zip" dist/
+            fi
+          elif [ -f "go.mod" ]; then
+            export PATH=$PATH:/usr/local/go/bin
+            GOOS=linux GOARCH=amd64 go build -o dist/app .
+            tar -czf "dist/app_${VERSION}_linux_amd64.tar.gz" -C dist app
+          fi
+          echo "ARTIFACT_NAME=$(ls dist/ 2>/dev/null | head -1)" >> $GITHUB_ENV
+          echo "ARTIFACT_SHA=$(sha256sum dist/* 2>/dev/null | head -1 | awk '{print $1}')" >> $GITHUB_ENV
+
+      - name: Check for Existing Release
+        run: |
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/tags/${{ env.VERSION }}" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}")
+          if [ "$HTTP_CODE" == "200" ]; then
+            echo "Release ${{ env.VERSION }} already exists. Skipping."
+            echo "SKIP_RELEASE=true" >> $GITHUB_ENV
+          else
+            echo "No existing release for ${{ env.VERSION }}. Proceeding."
+            echo "SKIP_RELEASE=false" >> $GITHUB_ENV
+          fi
+
+      - name: Generate Release Notes via Ollama
+        if: env.SKIP_RELEASE != 'true'
+        run: |
+          COMMITS=$(git log ${{ env.PREV_TAG }}..HEAD --format='%h %s' 2>/dev/null || git log --format='%h %s' -n 20)
+          
+          if [ -f "Cargo.toml" ]; then PROJECT_TYPE="Rust"
+          elif [ -f "package.json" ]; then PROJECT_TYPE="Node.js"
+          elif [ -f "go.mod" ]; then PROJECT_TYPE="Go"
+          else PROJECT_TYPE="Generic"; fi
+
+          jq -n \
+            --arg commits "$COMMITS" \
+            --arg project_type "$PROJECT_TYPE" \
+            --arg prev_tag "${{ env.PREV_TAG }}" \
+            '{
+              model: "minimax-m2.7:cloud",
+              prompt: "You are a release notes generator. Generate concise release notes.\n\nPrevious tag: \($prev_tag)\nProject type: \($project_type)\nCommits:\n\($commits)\n\nGenerate release notes in this format:\n## Changes\n- bullet points\n## Fixes\n- bullet points\nOutput ONLY the release notes.",
+              stream: false
+            }' > /tmp/payload.json
+
+          RESPONSE=""
+          RETRY_COUNT=0
+          while true; do
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            echo "Calling Ollama (attempt $RETRY_COUNT)..."
+            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
+              -H "Content-Type: application/json" \
+              -d @/tmp/payload.json 2>&1)
+            CURL_RC=$?
+            if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
+              echo "Ollama call successful on attempt $RETRY_COUNT."
+              break
+            fi
+            echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
+            sleep 30
+          done
+
+          echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
+          RELEASE_NOTES=$(cat ollama_raw_output.txt)
+          echo "RELEASE_NOTES<<EOF"$'\n'"$RELEASE_NOTES"$'\nEOF' >> $GITHUB_ENV
+
+      - name: Upload Asset to Release
+        if: env.SKIP_RELEASE != 'true' && env.ARTIFACT_NAME != ''
+        run: |
+          curl -s -o /dev/null -w "%{http_code}" \
+            -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/assets/upload" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -F "attachment=@dist/${{ env.ARTIFACT_NAME }}" \
+            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/tags/${{ env.VERSION }}"
+
+      - name: Create GitHub Release
+        if: env.SKIP_RELEASE != 'true'
+        run: |
+          curl -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d '{"tag_name":"'"${{ env.VERSION }}"'","name":"Release '"${{ env.VERSION }}"'","body":"'"${{ env.RELEASE_NOTES }}"'","draft":false}'
+
+      - name: Bump Version
+        run: |
+          if [ -f "Cargo.toml" ]; then
+            MAJOR=$(echo ${{ env.VERSION }} | cut -d. -f1 | tr -d 'v')
+            MINOR=$(echo ${{ env.VERSION }} | cut -d. -f2)
+            PATCH=$(echo ${{ env.VERSION }} | cut -d. -f3)
+            PATCH=$((PATCH + 1))
+            NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+            sed -i "s/^version = \".*\"/version = \"$NEW_VERSION\"/" Cargo.toml
+            git add Cargo.toml
+            git commit -m "Bump version to $NEW_VERSION [release-bot-skip]"
+            git push origin main
+          elif [ -f "package.json" ]; then
+            node -e "const pkg=require('./package.json');const v=pkg.version.split('.');v[2]++;pkg.version=v.join('.');require('fs').writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');" 
+            git add package.json
+            git commit -m "Bump version to $(node -p 'require(\"./package.json\").version') [release-bot-skip]"
+            git push origin main
+          fi
+
+      - name: Set Release Outputs
+        if: always()
+        run: |
+          echo "build_status=${{ env.BUILD_STATUS }}" >> $GITHUB_OUTPUT
+          echo "new_tag=${{ env.VERSION }}" >> $GITHUB_OUTPUT
+          echo "artifact_name=${{ env.ARTIFACT_NAME }}" >> $GITHUB_OUTPUT
+          echo "artifact_sha=${{ env.ARTIFACT_SHA }}" >> $GITHUB_OUTPUT
+
+  # ============================================================
+  # JOB 4: Update Homebrew Tap
+  # ============================================================
+  update_brew_tap:
+    needs: [release]
+    if: ${{ needs.release.outputs.build_status == 'success' && vars.BREW_TAP_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Release & Asset Info
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          REPO: ${{ github.repository }}
+          NEW_TAG: ${{ needs.release.outputs.new_tag }}
+          ARTIFACT_FILE: ${{ needs.release.outputs.artifact_name }}
+          ARTIFACT_SHA: ${{ needs.release.outputs.artifact_sha }}
+        run: |
+          sleep 10
+          RELEASE_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/releases/tags/$NEW_TAG")
+          ASSET_URL=$(echo "$RELEASE_JSON" | jq -r --arg name "$ARTIFACT_FILE" '.assets[]? | select(.name == $name) | .browser_download_url' | head -n 1)
+          
+          if [ -z "$ASSET_URL" ]; then
+            echo "Error: Could not find asset URL for $ARTIFACT_FILE"
+            echo "Release JSON: $RELEASE_JSON"
+            exit 1
+          fi
+          
+          echo "ASSET_URL=$ASSET_URL" >> $GITHUB_ENV
+          echo "ASSET_SHA=$ARTIFACT_SHA" >> $GITHUB_ENV
+          echo "VERSION=${NEW_TAG#v}" >> $GITHUB_ENV
+          
+          REPO_NAME=$(echo $REPO | awk -F'/' '{print $2}')
+          echo "REPO_NAME=$REPO_NAME" >> $GITHUB_ENV
+          CLASS_NAME=$(echo "$REPO_NAME" | sed -e 's/[._-]\([a-zA-Z0-9]\)/\u\1/g' -e 's/^./\u&/' -e 's/[^a-zA-Z0-9]//g')
+          echo "CLASS_NAME=$CLASS_NAME" >> $GITHUB_ENV
+
+      - name: Checkout Brew Tap Repo
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          repository: akinus/homebrew-akinus21-forge
+
+      - name: Generate Formula
+        run: |
+          mkdir -p Formula
+          cat > Formula/${REPO_NAME}.rb << 'EOF'
+          class <%= class_name %> < Formula
+            desc "Generated by AI DevOps Pipeline"
+            homepage "https://forge.akinus21.com/<%= repo %>"
+            url "<%= url %>"
+            sha256 "<%= sha %>"
+            version "<%= version %>"
+
+            def install
+              bin.install "<%= bin_name %>"
+            end
+
+            test do
+              assert_match "<%= version %>", shell_output("#{bin}/<%= bin_name %> --version")
+            end
+          end
+          EOF
+          echo "Generated Formula:"
+          cat Formula/${REPO_NAME}.rb
+
+      - name: Commit Formula to Tap
+        run: |
+          git config --global user.name "DevOps Bot"
+          git config --global user.email "devops-bot@akinus21.com"
+          git add Formula/${REPO_NAME}.rb
+          git commit -m "Update ${REPO_NAME} formula to ${VERSION}" || echo "No changes to commit"
+          git push
+
+  # ============================================================
+  # JOB 5: Tidy Bot — cleanup orphaned branches and stale labels
+  # ============================================================
+  tidy_bot:
+    needs: [release]
+    if: ${{ needs.release.outputs.build_status == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tidy Branches and Issues
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "=== Tidy Bot Started ==="
+          OPEN_ISSUES_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/issues?state=open&type=issues&limit=50")
+          OPEN_ISSUE_NUMS=$(echo "$OPEN_ISSUES_JSON" | jq -r '.[].number')
+          BRANCHES=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/branches?limit=50" | jq -r '.[].name')
+          
+          for BRANCH in $BRANCHES; do
+            if [[ "$BRANCH" =~ ^(feature|bug|fix)/issue-([0-9]+)$ ]]; then
+              ISSUE_NUM="${BASH_REMATCH[2]}"
+              if echo "$OPEN_ISSUE_NUMS" | grep -q "^${ISSUE_NUM}$"; then
+                echo "Keeping $BRANCH"
+              else
+                echo "Deleting orphaned $BRANCH"
+                curl -s -X DELETE "http://forgejo:3000/api/v1/repos/$REPO/branches/$BRANCH" -H "Authorization: token $FORGEJO_TOKEN"
+              fi
+            fi
+          done
+          
+          echo "$OPEN_ISSUES_JSON" | jq -c '.[]' | while read -r issue; do
+            ISSUE_NUM=$(echo "$issue" | jq -r '.number')
+            LABELS=$(echo "$issue" | jq -r '.labels[].name')
+            IS_BUG=$(echo "$LABELS" | grep -iq "bug" && echo "yes" || echo "no")
+            IS_ENHANCEMENT=$(echo "$LABELS" | grep -iq "enhancement" && echo "yes" || echo "no")
+            
+            if [[ "$IS_BUG" == "yes" || "$IS_ENHANCEMENT" == "yes" ]]; then
+              BRANCH_EXISTS="no"
+              if [[ "$IS_BUG" == "yes" ]]; then
+                curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/$REPO/branches/bug/issue-$ISSUE_NUM" | grep -q 200 && BRANCH_EXISTS="yes"
+                curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/$REPO/branches/fix/issue-$ISSUE_NUM" | grep -q 200 && BRANCH_EXISTS="yes"
+              fi
+              if [[ "$IS_ENHANCEMENT" == "yes" ]]; then
+                curl -s -o /dev/null -w "%{http_code}" "http://forgejo:3000/api/v1/repos/$REPO/branches/feature/issue-$ISSUE_NUM" | grep -q 200 && BRANCH_EXISTS="yes"
+              fi
+              
+              if [[ "$BRANCH_EXISTS" == "no" ]]; then
+                if [[ "$IS_BUG" == "yes" ]]; then LABEL_TO_TOGGLE="bug"; else LABEL_TO_TOGGLE="enhancement"; fi
+                curl -s -X DELETE "http://forgejo:3000/api/v1/repos/$REPO/issues/$ISSUE_NUM/labels/$LABEL_TO_TOGGLE" -H "Authorization: token $FORGEJO_TOKEN"
+                sleep 1
+                curl -s -X POST "http://forgejo:3000/api/v1/repos/$REPO/issues/$ISSUE_NUM/labels" -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/json" -d "{\"labels\": [\"$LABEL_TO_TOGGLE\"]}"
+              fi
+            fi
+          done
