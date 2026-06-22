@@ -9,7 +9,7 @@ jobs:
     # Only run if the PR was actually merged AND this was NOT triggered by
     # the release bot's own version-bump push (which would fire pull_request.closed
     # if a PR targets main, causing cleanup to run simultaneously with the release).
-    if: ${{ github.event.pull_request.merged == true && !contains(github.event.head_commit.message, '[release-bot-skip]') }}
+    if: ${{ github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main' && !contains(github.event.head_commit.message, '[release-bot-skip]') }}
     runs-on: ubuntu-latest
     steps:
       - name: Close Issue and Delete Branch
