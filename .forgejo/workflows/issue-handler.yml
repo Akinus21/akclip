@@ -36,8 +36,8 @@ jobs:
           echo "issue_title=$ISSUE_TITLE" >> $GITHUB_OUTPUT
           echo "issue_kind=general" >> $GITHUB_OUTPUT
 
-          # Use jq with --argjson to safely parse labels without shell quoting issues
-          LABEL_NAMES=$(jq -n --argjson labels '${{ toJSON(github.event.issue.labels) }}' -r '.[].name' 2>/dev/null || echo "")
+          # Use jq with --argjson to safely parse labels (double quotes required for YAML interpolation)
+          LABEL_NAMES=$(jq -n --argjson labels "${{ toJSON(github.event.issue.labels) }}" -r '.[].name' 2>/dev/null || echo "")
           echo "Labels: $LABEL_NAMES"
 
           ISSUE_KIND="general"
@@ -176,8 +176,7 @@ jobs:
             TASK="An issue was filed. Analyze the request and implement the necessary changes. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>"
           fi
 
-          # Use jq with --argfile to read context from file, avoiding shell quoting issues
-          # First write issue data to temp JSON, then build payload
+          # Build JSON payload safely using jq
           jq -n \
             --arg model "${{ env.OLLAMA_MODEL }}" \
             --arg repo "${{ github.repository }}" \
@@ -202,7 +201,7 @@ jobs:
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "Calling Ollama (attempt $RETRY_COUNT)..."
-            RESPONSE=$(curl -s --fail -X POST ${{ env.OLLAMA_URL }} \
+            RESPONSE=$(curl -s --fail -X POST "${{ env.OLLAMA_URL }}" \
               -H "Content-Type: application/json" \
               -d @/tmp/payload.json 2>&1)
             CURL_RC=$?
@@ -211,7 +210,7 @@ jobs:
               break
             fi
             echo "Ollama call failed. Retrying in ${{ env.RETRY_DELAY }}s..."
-            sleep ${{ env.RETRY_DELAY }}
+            sleep "${{ env.RETRY_DELAY }}"
           done
 
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
