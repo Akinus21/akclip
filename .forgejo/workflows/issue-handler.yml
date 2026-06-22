@@ -19,6 +19,12 @@ jobs:
           token: ${{ secrets.FORGEJOBOT_TOKEN }}
           fetch-depth: 0
 
+      - name: Checkout Devops Branch
+        run: |
+          git config --global user.email "devops-bot@akinus21.com"
+          git config --global user.name "DevOps Bot"
+          git checkout devops
+
       - name: Detect Issue Type
         id: detect_issue_type
         run: |
@@ -47,7 +53,7 @@ jobs:
         id: create_branch
         run: |
           BRANCH_NAME="issue-${{ steps.detect_issue_type.outputs.issue_num }}"
-          echo "Creating branch: $BRANCH_NAME"
+          echo "Creating branch: $BRANCH_NAME from devops"
 
           if git rev-parse --verify "$BRANCH_NAME" >/dev/null 2>&1; then
             echo "Branch $BRANCH_NAME already exists. Checking it out."
