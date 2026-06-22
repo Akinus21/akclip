@@ -50,7 +50,8 @@ jobs:
       - name: Create Issue Branch
         id: create_branch
         run: |
-          BRANCH_NAME="issue-${{ steps.extract_issue.outputs.issue_num }}"
+          ISSUE_NUM=$(cat $GITHUB_EVENT_PATH | jq -r '.issue.number')
+          BRANCH_NAME="issue-${ISSUE_NUM}"
           echo "Creating branch: $BRANCH_NAME from devops"
           if git rev-parse --verify "$BRANCH_NAME" >/dev/null 2>&1; then
             git checkout "$BRANCH_NAME"
