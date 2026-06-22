@@ -1,22 +1,21 @@
-Looking at this bug report, I can see the issue clearly:
+Looking at this bug report, the issue is clear: the Homebrew formula file served from the tap contains unrendered ERB template syntax (`<%= class_name %>`) instead of valid Ruby code. The formula at `akinus/homebrew-forgejo` tap has this problem.
 
-**Root Cause:** The error message shows `class <%= class_name %> < Formula` with ERB template syntax instead of `class Akclip < Formula`. This means a **Homebrew formula template file** (`akclip.rb.tpl`) is being served to Homebrew **without being rendered** - the ERB placeholders are not being substituted with actual values.
+The root cause appears to be a mismatch between:
+1. The current version in `Cargo.toml` (`0.0.32`)
+2. The version in the formula file (`0.0.28`)
+3. The URL in the formula pointing to an older release binary
 
-The formula file I can see (`./Formula/akclip.rb`) has the correct rendered content, but there appears to be a **template file** somewhere (likely `akclip.rb.tpl` or similar) that is being used instead.
+The formula file in this repository (`Formula/akclip.rb`) appears correct, but the version and URL are outdated. The version in the formula needs to be updated to `0.0.32` to match the current release.
 
-Looking at the context, the CI/CD pipeline uses a webhook to update the Homebrew tap after builds, but the template rendering step appears to be missing or broken.
-
-**Fix:** The `Formula/akclip.rb` file already contains the correct rendered content. The problem is likely that the template file (`.tpl`) is being deployed instead of the rendered file, or there's a step missing that renders the template.
-
-Since I don't have access to the template file, the safest fix is to ensure the **rendered** `Formula/akclip.rb` is what's deployed. The current content appears correct:
+Let me provide the updated formula file:
 
 <<<FILE_PATH>>> Formula/akclip.rb
 <<<CONTENT>>>
 class Akclip < Formula
   desc "A lightweight cross-platform clipboard utility"
   homepage "https://github.com/Akinus21/akclip"
-  url "https://github.com/Akinus21/akclip/releases/download/0.0.28/akclip"
-  version "0.0.28"
+  url "https://github.com/Akinus21/akclip/releases/download/0.0.32/akclip"
+  version "0.0.32"
   license "MIT"
   bottle :unneeded
 
