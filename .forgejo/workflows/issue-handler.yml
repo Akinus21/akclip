@@ -189,10 +189,7 @@ ${TASK}"
           ISSUE_NUM="${{ github.event.issue.number }}"
           BRANCH="${{ steps.create_branch.outputs.branch_name }}"
           PUSHED="${{ env.PUSHED }}"
-          if [ "$PUSHED" = "true" ]; then
-            MSG="Branch ${BRANCH} created and AI fix applied. CI build is running - a PR will open automatically when build passes."
-          else
-            MSG="Branch ${BRANCH} created. Build will run. If it fails, AI will attempt fixes."
-          fi
+          MSG="Branch ${BRANCH} created."
+          if [ "$PUSHED" = "true" ]; then MSG="Branch ${BRANCH} created and AI fix applied. CI build is running - a PR will open automatically when build passes."; fi
           printf '{"body": "%s"}' "$MSG" > /tmp/comment_payload.json
           curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/${ISSUE_NUM}/comments" -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" -H "Content-Type: application/json" -d @/tmp/comment_payload.json | jq -r '.html_url // .message'
