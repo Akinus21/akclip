@@ -5,6 +5,8 @@ on:
     branches:
       - feature/*
       - fix/*
+      - devops
+      - main
 
 jobs:
   build:
@@ -17,6 +19,23 @@ jobs:
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.FORGEJOBOT_TOKEN }}
+
+      - name: Detect Branch Type
+        id: branch_type
+        run: |
+          BRANCH="${GITHUB_REF#refs/heads/}"
+          echo "BRANCH=$BRANCH" >> $GITHUB_ENV
+          
+          if [[ "$BRANCH" == feature/* ]] || [[ "$BRANCH" == fix/* ]]; then
+            echo "BRANCH_TYPE=issue" >> $GITHUB_ENV
+            echo "PR_TARGET=devops" >> $GITHUB_ENV
+          elif [[ "$BRANCH" == devops ]]; then
+            echo "BRANCH_TYPE=devops" >> $GITHUB_ENV
+            echo "PR_TARGET=main" >> $GITHUB_ENV
+          elif [[ "$BRANCH" == main ]]; then
+            echo "BRANCH_TYPE=main" >> $GITHUB_ENV
+          fi
+          echo "Branch type: ${{ env.BRANCH_TYPE }}, PR target: ${{ env.PR_TARGET }}"
 
       - name: Run Build / Tests
         id: build
@@ -93,28 +112,74 @@ jobs:
           fi
           echo "BUILD_STATUS=$BUILD_STATUS" >> $GITHUB_ENV
 
-      - name: Create Pull Request (If Passed)
-        if: env.BUILD_STATUS == 'success'
+      - name: Create PR (Issue → Devops OR Devops → Main)
+        if: env.BUILD_STATUS == 'success' && env.BRANCH_TYPE != 'main'
         run: |
-          BRANCH_NAME="${GITHUB_REF#refs/heads/}"
+          BRANCH_NAME="${{ env.BRANCH }}"
+          PR_TARGET="${{ env.PR_TARGET }}"
+          echo "Creating PR: ${BRANCH_NAME} → ${PR_TARGET}"
           curl -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -H "Content-Type: application/json" \
-            -d "{\"head\": \"$BRANCH_NAME\", \"base\": \"main\", \"title\": \"AI: Merge $BRANCH_NAME\"}"
+            -d "{\"head\": \"$BRANCH_NAME\", \"base\": \"$PR_TARGET\", \"title\": \"AI: Merge $BRANCH_NAME\"}"
 
-      - name: AI Iteration (If Failed)
+      - name: Trigger Release Handler (Main Branch)
+        if: env.BUILD_STATUS == 'success' && env.BRANCH_TYPE == 'main'
+        run: |
+          echo "Main branch build succeeded. Triggering release handler."
+          echo "Creating synthetic PR to fire release-handler.yml..."
+          # Create a synthetic branch and PR to trigger pull_request: closed event
+          SYNTHETIC_BRANCH="release-trigger-$(date +%s)"
+          git checkout -b "$SYNTHETIC_BRANCH"
+          git push origin "$SYNTHETIC_BRANCH" 2>&1
+          
+          # Create PR: synthetic → main (will be immediately closed/merged)
+          curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "{\"head\": \"$SYNTHETIC_BRANCH\", \"base\": \"main\", \"title\": \"[release-trigger] Trigger release handler\", \"body\": \"Synthetic PR to trigger release. Do not merge.\"}" | jq .
+          
+          echo "Synthetic PR created. Release handler will fire when this PR closes."
+          echo "Cleaning up synthetic branch..."
+          git checkout main
+          git branch -D "$SYNTHETIC_BRANCH"
+
+      - name: AI Iteration (On Any Branch Failure)
         if: env.BUILD_STATUS != 'success'
         run: |
-          echo "Build failed. Sending logs to Ollama..."
+          echo "Build failed on ${{ env.BRANCH_TYPE }} branch. Sending logs to Ollama..."
           ERROR_LOGS=$(cat build_output.log)
-          CODEBASE_CONTEXT=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' -not -name 'ollama_raw_output.txt' -not -name 'build_output.log' | head -n 20 | while read file; do echo "--- File: $file ---"; cat "$file"; echo; done)
           
+          # Gather codebase context: entry points + changed files
+          RECENT_FILES=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20)
+          ALL_FILES=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' | head -20)
+          FILES_TO_CONTEXT=$(echo "$RECENT_FILES $ALL_FILES" | tr ' ' '\n' | sort -u | head -20)
+          
+          CODEBASE_CONTEXT=""
+          for file in $FILES_TO_CONTEXT; do
+            if [ -f "$file" ] && [ $(stat -c%s "$file" 2>/dev/null || echo 0) -lt 51200 ] && [ $(stat -c%s "$file" 2>/dev/null || echo 0) -gt 0 ]; then
+              CODEBASE_CONTEXT="${CODEBASE_CONTEXT}--- File: ${file} ---\n$(cat "$file")\n\n"
+            fi
+          done
+          
+          BRANCH_KIND="${{ env.BRANCH_TYPE }}"
+          TARGET_INFO=""
+          if [ "$BRANCH_KIND" == "issue" ]; then
+            TARGET_INFO="PR target: devops"
+          elif [ "$BRANCH_KIND" == "devops" ]; then
+            TARGET_INFO="PR target: main"
+          elif [ "$BRANCH_KIND" == "main" ]; then
+            TARGET_INFO="This is the main/distribution branch. Fixes must be production-quality."
+          fi
+
           jq -n \
             --arg error_logs "$ERROR_LOGS" \
             --arg context "$CODEBASE_CONTEXT" \
+            --arg branch_kind "$BRANCH_KIND" \
+            --arg target_info "$TARGET_INFO" \
             '{
               model: "minimax-m2.7:cloud",
-              prompt: "You are a senior developer. The build failed with this output:\n\($error_logs)\nHere is the current codebase context:\n\($context)\nInstructions:\nFix the code so the build passes. Do not modify anything under .forgejo/workflows.\nOutput ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>",
+              prompt: "You are a senior developer. The build failed on a \($branch_kind) branch. \($target_info)\n\nBuild output:\n\($error_logs)\n\nCodebase context:\n\($context)\n\nInstructions:\nFix the code so the build passes. Output ONLY the modified or new files in this exact format. The file path MUST be on the same line as the FILE_PATH tag:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>",
               stream: false
             }' > /tmp/payload.json
 
@@ -143,14 +208,14 @@ jobs:
           cat ollama_raw_output.txt
 
           awk '
-          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname " path ")"); file=path; next }
+          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname \"$path\")"); file=path; next }
           /^<<<CONTENT>>>/ { next }
           /^<<<END>>>/ { file=""; next }
-          file != "" { print $0 > file }
+          file != "" { print $0 >> file }
           ' ollama_raw_output.txt
 
           git config --global user.name "DevOps Bot"
           git config --global user.email "devops-bot@akinus21.com"
           git add .
-          git commit -m "AI: Fix build failure"
-          git push -f origin "${GITHUB_REF#refs/heads/}"
+          git commit -m "AI: Fix build failure on ${{ env.BRANCH }}"
+          git push -f origin "${{ env.BRANCH }}"
