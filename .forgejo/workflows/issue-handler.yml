@@ -1,159 +1,155 @@
-name: AI Bug Handler
-
-run-name: "Bug #${{ github.event.issue.number }}: ${{ github.event.issue.title }}"
+name: Issue Handler
 
 on:
   issues:
-    types: [opened, labeled, unlabeled, reopened, edited]
+    types: [opened, reopened, closed, labeled]
+
+env:
+  OLLAMA_URL: https://ollama.akinus21.com/api/generate
+  OLLAMA_MODEL: minimax-m2.7:cloud
+  RETRY_DELAY: 30
 
 jobs:
-  process-bug:
-    if: contains(github.event.issue.labels.*.name, 'bug')
+  # ============================================================
+  # JOB: Handle issue → branch creation on open/labeled
+  # ============================================================
+  handle-issue-open:
     runs-on: ubuntu-latest
-    container:
-      image: forge.akinus21.com/akinus/rust-ci:latest
-      options: --privileged
+    if: |
+      (github.event.action == 'opened' || github.event.action == 'reopened') ||
+      (github.event.action == 'labeled')
     steps:
+      - name: Check Issue Labels
+        id: check_labels
+        run: |
+          ISSUE_NUM=${{ github.event.issue.number }}
+          ISSUE_TITLE="${{ github.event.issue.title }}"
+          LABELS=$(echo '${{ toJson(github.event.issue.labels) }}' | jq -r '.[] | .name' | tr '\n' ',' | sed 's/,$//')
+          
+          echo "Issue #$ISSUE_NUM: $ISSUE_TITLE"
+          echo "Labels: $LABELS"
+          
+          HAS_BUG=$(echo "$LABELS" | grep -iq "bug" && echo "yes" || echo "no")
+          HAS_ENHANCEMENT=$(echo "$LABELS" | grep -iq "enhancement|feature" && echo "yes" || echo "no")
+          HAS_QUESTION=$(echo "$LABELS" | grep -iq "question|discussion" && echo "yes" || echo "no")
+          
+          echo "HAS_BUG=$HAS_BUG" >> $GITHUB_ENV
+          echo "HAS_ENHANCEMENT=$HAS_ENHANCEMENT" >> $GITHUB_ENV
+          echo "HAS_QUESTION=$HAS_QUESTION" >> $GITHUB_ENV
+          echo "ISSUE_NUM=$ISSUE_NUM" >> $GITHUB_ENV
+          echo "ISSUE_TITLE=$ISSUE_TITLE" >> $GITHUB_ENV
+          echo "LABELS=$LABELS" >> $GITHUB_ENV
+
+      - name: Configure Git Identity
+        run: |
+          git config --global user.email "devops-bot@akinus21.com"
+          git config --global user.name "DevOps Bot"
+
+      - name: Checkout Repository
+        if: env.HAS_BUG == 'yes' || env.HAS_ENHANCEMENT == 'yes'
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          fetch-depth: 0
+
+      - name: Create Branch for Issue
+        if: env.HAS_BUG == 'yes' || env.HAS_ENHANCEMENT == 'yes'
+        run: |
+          BRANCH_NAME="issue-${{ env.ISSUE_NUM }}"
+          
+          # Check if branch already exists
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/branches/$BRANCH_NAME" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}")
+          
+          if [ "$HTTP_CODE" == "404" ]; then
+            git checkout -b "$BRANCH_NAME" main
+            git push origin "$BRANCH_NAME"
+            echo "Branch $BRANCH_NAME created."
+          else
+            echo "Branch $BRANCH_NAME already exists (HTTP $HTTP_CODE)."
+          fi
+
+      - name: Comment on Issue
+        if: env.HAS_BUG == 'yes' || env.HAS_ENHANCEMENT == 'yes'
+        run: |
+          BRANCH_NAME="issue-${{ env.ISSUE_NUM }}"
+          ISSUE_NUM="${{ env.ISSUE_NUM }}"
+          
+          if [ "$HAS_BUG" == "yes" ]; then
+            BODY="Bug confirmed. Branch \`$BRANCH_NAME\` created. Push your fix and open a PR targeting **devops**, or CI will do it automatically when the build passes."
+          elif [ "$HAS_ENHANCEMENT" == "yes" ]; then
+            BODY="Enhancement/Feature confirmed. Branch \`$BRANCH_NAME\` created. Push your changes and open a PR targeting **devops**, or CI will do it automatically when the build passes."
+          fi
+          
+          curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/$ISSUE_NUM/comments" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "{\"body\": \"$BODY\"}"
+
+      - name: Handle Non-Actionable Issue
+        if: env.HAS_BUG != 'yes' && env.HAS_ENHANCEMENT != 'yes'
+        run: |
+          ISSUE_NUM="${{ env.ISSUE_NUM }}"
+          curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/$ISSUE_NUM/comments" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d '{"body": "This issue needs more detail. A branch will be created once it is confirmed as a bug or enhancement."}'
+
+  # ============================================================
+  # JOB: Handle issue close → merge branch if PR was not merged
+  # ============================================================
+  handle-issue-close:
+    runs-on: ubuntu-latest
+    if: github.event.action == 'closed'
+    steps:
+      - name: Configure Git Identity
+        run: |
+          git config --global user.email "devops-bot@akinus21.com"
+          git config --global user.name "DevOps Bot"
+
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.FORGEJOBOT_TOKEN }}
           fetch-depth: 0
 
-      - name: Create Fix Branch
+      - name: Merge Branch to Devops
         run: |
-          git checkout -b fix/issue-${{ github.event.issue.number }} || git checkout fix/issue-${{ github.event.issue.number }}
-
-      - name: Fix Bug with Ollama
-        env:
-          ISSUE_TITLE: ${{ github.event.issue.title }}
-          ISSUE_BODY: ${{ github.event.issue.body }}
-        run: |
-          set -e
-
-          # ---- 1. Extract keywords from the issue (drives pertinent file selection) ----
-          KEYWORDS=$(printf '%s\n%s\n' "$ISSUE_TITLE" "$ISSUE_BODY" \
-            | tr '[:upper:]' '[:lower:]' \
-            | tr -c '[:alnum:]_' '\n' \
-            | grep -E '^[a-z][a-z0-9_]{2,}$' \
-            | grep -vE '^(the|and|for|with|that|this|from|have|when|what|where|which|who|why|how|issue|bug|feature|should|please|would|could|will|your|you|are|not|but|they|was|were|been|has|had|does|into|about|above|below|under|over|then|than|some|such|also|only|very|more|most|each|both|all|any|can|may|must|its|our|their|here|there|is|of|to|in|on|at|by|an|as|be|do|if|or|so|no|we|my|me|it)$' \
-            | sort -u \
-            | head -n 15)
-          PATTERN=$(echo "$KEYWORDS" | paste -sd'|' -)
-          echo "Extracted keywords: $(echo "$KEYWORDS" | paste -sd', ' -)"
-
-          # ---- 2. Candidate source files (skip binaries/lockfiles/build dirs) ----
-          SOURCE_FILES=$(find . -type f \
-            -not -path './.git/*' -not -path './.forgejo/*' \
-            -not -path './node_modules/*' -not -path './target/*' \
-            -not -path './venv/*' -not -path './dist/*' -not -path './build/*' \
-            -not -path './release_artifacts/*' -not -path './.idea/*' -not -path './.vscode/*' \
-            -not -name 'ollama_raw_output.txt' -not -name 'build_output.log' \
-            -not -name '*.lock' -not -name 'package-lock.json' -not -name 'yarn.lock' -not -name 'pnpm-lock.yaml' \
-            -not -name '*.png' -not -name '*.jpg' -not -name '*.jpeg' -not -name '*.gif' -not -name '*.ico' -not -name '*.svg' \
-            -not -name '*.pdf' -not -name '*.zip' -not -name '*.gz' -not -name '*.tar' \
-            -not -name '*.woff' -not -name '*.woff2' -not -name '*.ttf' -not -name '*.eot' \
-            -not -name '*.mp4' -not -name '*.mp3' -not -name '*.webm' \
-            -not -name '*.so' -not -name '*.o' -not -name '*.a' -not -name '*.dll' -not -name '*.exe' -not -name '*.bin' \
-            -not -name '*.pyc' -not -name '*.class' -not -name '*.jar' -not -name '*.wasm' \
-            | sort)
-
-          # ---- 3. Files mentioning issue keywords = pertinent (top priority) ----
-          MATCHED=""
-          if [ -n "$PATTERN" ]; then
-            MATCHED=$(echo "$SOURCE_FILES" | while IFS= read -r f; do
-              if grep -IqE "$PATTERN" "$f" 2>/dev/null; then echo "$f"; fi
-            done | head -n 12)
-          fi
-
-          # ---- 4. Entry-point / project-skeleton files always included ----
-          ENTRY=$(echo "$SOURCE_FILES" | grep -E '^./(src/|lib/|pkg/|cmd/|internal/|main|index|app|server|client|api/|Cargo\.toml|package\.json|pyproject\.toml|setup\.py|go\.mod|CMakeLists\.txt|Makefile|README)' | head -n 8)
-
-          # ---- 5. Merge pertinent + entry + rest, dedupe, cap at 20 ----
-          SELECTED=$(printf '%s\n%s\n%s\n' "$MATCHED" "$ENTRY" "$SOURCE_FILES" | grep -v '^$' | awk '!seen[$0]++' | head -n 20)
-          FILE_COUNT=$(echo "$SELECTED" | grep -c .)
-          echo "Selected $FILE_COUNT context files (pertinent matches first)."
-
-          # ---- 6. Build context: skip binary, cap each file at 8KB, skip >50KB ----
-          MAX_FILE_BYTES=8192
-          CODEBASE_CONTEXT=$(echo "$SELECTED" | while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            if ! grep -Iq . "$file" 2>/dev/null; then continue; fi
-            SIZE=$(wc -c < "$file")
-            if [ "$SIZE" -gt 51200 ]; then continue; fi
-            echo "--- File: $file (${SIZE} bytes) ---"
-            head -c "$MAX_FILE_BYTES" "$file"
-            echo
-            echo "--- End $file ---"
-            echo
-          done)
-          echo "Context size: $(printf '%s' "$CODEBASE_CONTEXT" | wc -c) bytes"
-
-          # ---- 7. Assemble prompt in jq (title/body/context as --arg => no shell expansion of user input) ----
-          jq -n --arg model "minimax-m2.7:cloud" \
-                --arg title "$ISSUE_TITLE" \
-                --arg body  "$ISSUE_BODY" \
-                --arg ctx   "$CODEBASE_CONTEXT" \
-            '{model:$model, stream:false,
-              prompt:("You are a senior developer. A bug was reported.\n"
-                     +"Title: "+$title+"\n"
-                     +"Description: "+$body+"\n\n"
-                     +"Here is pertinent context from the current codebase:\n"+$ctx+"\n\n"
-                     +"Instructions:\n"
-                     +"Find the root cause and fix the bug. Write complete, production-ready code. "
-                     +"Do not modify anything under .forgejo/workflows.\n"
-                     +"Output ONLY the modified or new files in this exact format. "
-                     +"The file path MUST be on the same line as the FILE_PATH tag:\n"
-                     +"<<<FILE_PATH>>> path/to/file.ext\n"
-                     +"<<<CONTENT>>>\n"
-                     +"your code here\n"
-                     +"<<<END>>>")}' > /tmp/payload.json
-
-          echo "Calling Ollama..."
-          RESPONSE=""
-          RETRY_COUNT=0
-          set +e
-          while true; do
-            RETRY_COUNT=$((RETRY_COUNT + 1))
-            echo "Calling Ollama (attempt $RETRY_COUNT)..."
-            
-            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
-              -H "Content-Type: application/json" \
-              -d @/tmp/payload.json 2>&1)
-            CURL_RC=$?
-            
-            if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama call successful on attempt $RETRY_COUNT."
-              break
-            fi
-            
-            echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
-            sleep 30
-          done
-          set -e
+          ISSUE_NUM=${{ github.event.issue.number }}
+          PR_MERGED="${{ github.event.issue.pull_request.merged }}"
+          LABELS=$(echo '${{ toJson(github.event.issue.labels) }}' | jq -r '.[] | .name' | tr '\n' ',' | sed 's/,$//')
           
-          echo "Raw Ollama API Response: $RESPONSE"
-          echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
-          cat ollama_raw_output.txt
-
-          awk '
-          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname " path ")"); file=path; next }
-          /^<<<CONTENT>>>/ { next }
-          /^<<<END>>>/ { file=""; next }
-          file != "" { print $0 > file }
-          ' ollama_raw_output.txt
-
-      - name: Commit and Push
-        run: |
-          git config --global user.name "DevOps Bot"
-          git config --global user.email "devops-bot@akinus21.com"
-          git add .
-          git commit -m "AI: Fix bug from issue #${{ github.event.issue.number }}" || echo "No changes to commit"
-          git push -f origin fix/issue-${{ github.event.issue.number }}
-
-      - name: Comment on Issue
-        run: |
-          curl -sf -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d '{"body": "🐛 AI bug fix started. Branch: `fix/issue-${{ github.event.issue.number }}`"}'
+          HAS_ACTIONABLE=$(echo "$LABELS" | grep -iq "bug|enhancement|feature" && echo "yes" || echo "no")
+          
+          if [ "$HAS_ACTIONABLE" != "yes" ]; then
+            echo "Issue is not actionable (bug/enhancement/feature). No branch merge needed."
+            exit 0
+          fi
+          
+          if [ "$PR_MERGED" == "true" ]; then
+            echo "PR was merged via normal PR flow. Devops already has the changes. Cleaning up issue branch."
+          else
+            # No PR was merged — issue was closed without a PR
+            # Check if there's an open PR for this issue
+            PR_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls?state=open&head=issue-$ISSUE_NUM")
+            OPEN_PR_COUNT=$(echo "$PR_JSON" | jq 'length')
+            
+            if [ "$OPEN_PR_COUNT" -gt 0 ]; then
+              echo "Open PR exists. Merging issue-$ISSUE_NUM into devops..."
+              git checkout devops
+              git pull origin devops
+              git merge --no-ff "issue-$ISSUE_NUM" -m "Merge branch 'issue-$ISSUE_NUM' (closes #$ISSUE_NUM)"
+              git push origin devops
+              
+              # Close the PR
+              PR_NUM=$(echo "$PR_JSON" | jq -r '.[0].number')
+              curl -s -X PATCH "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls/$PR_NUM" \
+                -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+                -H "Content-Type: application/json" \
+                -d '{"state": "closed"}'
+              echo "Merged and closed PR #$PR_NUM."
+            else
+              echo "No open PR found. Branch issue-$ISSUE_NUM will remain for later use."
+            fi
+          fi
