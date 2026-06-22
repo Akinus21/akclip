@@ -124,8 +124,7 @@ jobs:
           PROMPT="Repository: ${{ github.repository }}
 Issue: #${ISSUE_NUM} (${ISSUE_KIND})
 Title: ${ISSUE_TITLE}
-Description:
-${ISSUE_BODY}
+Description: ${ISSUE_BODY}
 --- Codebase Context ---
 ${CODEBASE_CONTEXT}
 ${TASK}"
