@@ -1,6 +1,16 @@
+name: Issue Handler
+
+on:
+  issues:
+    types: [opened, reopened, labeled]
+
+env:
+  OLLAMA_URL: https://ollama.akinus21.com/api/generate
+  OLLAMA_MODEL: minimax-m2.7:cloud
+  RETRY_DELAY: 30
+
 jobs:
-  process-feature:
-    if: contains(github.event.issue.labels.*.name, 'enhancement')
+  process-issue:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -9,29 +19,67 @@ jobs:
           token: ${{ secrets.FORGEJOBOT_TOKEN }}
           fetch-depth: 0
 
-      - name: Create Feature Branch
+      - name: Detect Issue Type
+        id: detect_issue_type
         run: |
-          git checkout -b feature/issue-${{ github.event.issue.number }} || git checkout feature/issue-${{ github.event.issue.number }}
+          ISSUE_NUM="${{ github.event.issue.number }}"
+          ISSUE_TITLE="${{ github.event.issue.title }}"
+          ISSUE_BODY="${{ github.event.issue.body }}"
 
-      - name: Implement Feature with Ollama
-        env:
-          ISSUE_TITLE: ${{ github.event.issue.title }}
-          ISSUE_BODY: ${{ github.event.issue.body }}
+          echo "issue_num=$ISSUE_NUM" >> $GITHUB_OUTPUT
+          echo "issue_title=$ISSUE_TITLE" >> $GITHUB_OUTPUT
+
+          # Determine issue kind from labels using simple shell string matching
+          LABEL_NAMES=$(echo '${{ toJSON(github.event.issue.labels) }}' | jq -r '.[].name' 2>/dev/null || echo "")
+          echo "Labels: $LABEL_NAMES"
+
+          ISSUE_KIND="general"
+          if echo "$LABEL_NAMES" | grep -qiE 'enhancement|feature|request'; then
+            ISSUE_KIND="feature"
+          elif echo "$LABEL_NAMES" | grep -qiE 'bug|defect|broken'; then
+            ISSUE_KIND="bug"
+          fi
+
+          echo "issue_kind=$ISSUE_KIND" >> $GITHUB_OUTPUT
+          echo "Issue #${ISSUE_NUM} (${ISSUE_KIND}): ${ISSUE_TITLE}"
+
+      - name: Create Issue Branch
+        id: create_branch
         run: |
-          set -e
+          BRANCH_NAME="issue-${{ steps.detect_issue_type.outputs.issue_num }}"
+          echo "Creating branch: $BRANCH_NAME"
 
-          # ---- 1. Extract keywords from the issue (drives pertinent file selection) ----
+          if git rev-parse --verify "$BRANCH_NAME" >/dev/null 2>&1; then
+            echo "Branch $BRANCH_NAME already exists. Checking it out."
+            git checkout "$BRANCH_NAME"
+          else
+            git checkout -b "$BRANCH_NAME"
+          fi
+
+          echo "branch_name=$BRANCH_NAME" >> $GITHUB_OUTPUT
+
+      - name: Extract Keywords from Issue
+        id: extract_keywords
+        run: |
+          ISSUE_TITLE="${{ steps.detect_issue_type.outputs.issue_title }}"
+          ISSUE_BODY="${{ github.event.issue.body }}"
+
           KEYWORDS=$(printf '%s\n%s\n' "$ISSUE_TITLE" "$ISSUE_BODY" \
             | tr '[:upper:]' '[:lower:]' \
             | tr -c '[:alnum:]_' '\n' \
             | grep -E '^[a-z][a-z0-9_]{2,}$' \
-            | grep -vE '^(the|and|for|with|that|this|from|have|when|what|where|which|who|why|how|issue|bug|feature|should|please|would|could|will|your|you|are|not|but|they|was|were|been|has|had|does|into|about|above|below|under|over|then|than|some|such|also|only|very|more|most|each|both|all|any|can|may|must|its|our|their|here|there|is|of|to|in|on|at|by|an|as|be|do|if|or|so|no|we|my|me|it)$' \
+            | grep -vE '^(the|and|for|with|that|this|from|have|when|what|where|which|who|why|how|issue|bug|feature|should|please|would|could|will|your|you|are|not|but|they|was|were|been|has|had|does|into|about|above|below|under|over|then|than|some|such|also|only|very|more|most|each|both|all|any|can|may|must|its|our|their|here|there|is|of|to|in|on|at|by|an|as|be|do|if|or|so|no|we|my|me|it|repo|github|forgejo|file|files|code|use|using|used|using|add|new|make|get|set|run|run|see|want|need|one|two|first|second|after|before|out)$' \
             | sort -u \
             | head -n 15)
+
           PATTERN=$(echo "$KEYWORDS" | paste -sd'|' -)
           echo "Extracted keywords: $(echo "$KEYWORDS" | paste -sd', ' -)"
+          echo "keyword_pattern=$PATTERN" >> $GITHUB_ENV
+          echo "$KEYWORDS" > /tmp/keywords.txt
 
-          # ---- 2. Candidate source files (skip binaries/lockfiles/build dirs) ----
+      - name: Select Context Files
+        id: select_files
+        run: |
           SOURCE_FILES=$(find . -type f \
             -not -path './.git/*' -not -path './.forgejo/*' \
             -not -path './node_modules/*' -not -path './target/*' \
@@ -47,102 +95,178 @@ jobs:
             -not -name '*.pyc' -not -name '*.class' -not -name '*.jar' -not -name '*.wasm' \
             | sort)
 
-          # ---- 3. Files mentioning issue keywords = pertinent (top priority) ----
+          # Keyword-matched files
           MATCHED=""
-          if [ -n "$PATTERN" ]; then
-            MATCHED=$(echo "$SOURCE_FILES" | while IFS= read -r f; do
-              if grep -IqE "$PATTERN" "$f" 2>/dev/null; then echo "$f"; fi
-            done | head -n 12)
+          PATTERN="${{ env.keyword_pattern }}"
+          if [ -n "$PATTERN" ] && [ "$PATTERN" != "|" ]; then
+            MATCHED=$(echo "$SOURCE_FILES" | xargs grep -rIlE "$PATTERN" 2>/dev/null | head -n 12)
           fi
 
-          # ---- 4. Entry-point / project-skeleton files always included ----
+          # Entry-point files
           ENTRY=$(echo "$SOURCE_FILES" | grep -E '^./(src/|lib/|pkg/|cmd/|internal/|main|index|app|server|client|api/|Cargo\.toml|package\.json|pyproject\.toml|setup\.py|go\.mod|CMakeLists\.txt|Makefile|README)' | head -n 8)
 
-          # ---- 5. Merge pertinent + entry + rest, dedupe, cap at 20 ----
-          SELECTED=$(printf '%s\n%s\n%s\n' "$MATCHED" "$ENTRY" "$SOURCE_FILES" | grep -v '^$' | awk '!seen[$0]++' | head -n 20)
-          FILE_COUNT=$(echo "$SELECTED" | grep -c .)
-          echo "Selected $FILE_COUNT context files (pertinent matches first)."
+          # Recently modified files
+          RECENT=$(git log --name-only --format='' -n 30 2>/dev/null | grep -v '^$' | grep -v '^\.' | sort -u | head -n 10 | while IFS= read -r f; do
+            if [ -f "$f" ]; then echo "$f"; fi
+          done)
 
-          # ---- 6. Build context: skip binary, cap each file at 8KB, skip >50KB ----
+          # Merge, dedupe, cap at 25
+          SELECTED=$(printf '%s\n%s\n%s\n%s\n' "$MATCHED" "$ENTRY" "$RECENT" "$SOURCE_FILES" \
+            | grep -v '^$' \
+            | awk '!seen[$0]++' \
+            | head -n 25)
+
+          FILE_COUNT=$(echo "$SELECTED" | grep -c . 2>/dev/null || echo 0)
+          echo "Selected $FILE_COUNT context files"
+          echo "$SELECTED" > /tmp/selected_files.txt
+
+      - name: Build Codebase Context
+        id: build_context
+        run: |
           MAX_FILE_BYTES=8192
-          CODEBASE_CONTEXT=$(echo "$SELECTED" | while IFS= read -r file; do
+          MAX_TOTAL_BYTES=204800
+
+          CODEBASE_CONTEXT=""
+          TOTAL_BYTES=0
+
+          while IFS= read -r file; do
             [ -z "$file" ] && continue
             if ! grep -Iq . "$file" 2>/dev/null; then continue; fi
-            SIZE=$(wc -c < "$file")
-            if [ "$SIZE" -gt 51200 ]; then continue; fi
-            echo "--- File: $file (${SIZE} bytes) ---"
-            head -c "$MAX_FILE_BYTES" "$file"
-            echo
-            echo "--- End $file ---"
-            echo
-          done)
-          echo "Context size: $(printf '%s' "$CODEBASE_CONTEXT" | wc -c) bytes"
 
-          # ---- 7. Assemble prompt in jq (title/body/context as --arg => no shell expansion of user input) ----
-          jq -n --arg model "minimax-m2.7:cloud" \
-                --arg title "$ISSUE_TITLE" \
-                --arg body  "$ISSUE_BODY" \
-                --arg ctx   "$CODEBASE_CONTEXT" \
-            '{model:$model, stream:false,
-              prompt:("You are a senior developer. Implement the following feature request.\n"
-                     +"Title: "+$title+"\n"
-                     +"Description: "+$body+"\n\n"
-                     +"Here is pertinent context from the current codebase:\n"+$ctx+"\n\n"
-                     +"Instructions:\n"
-                     +"Write complete, production-ready code to implement this feature. "
-                     +"Do not modify anything under .forgejo/workflows.\n"
-                     +"Output ONLY the modified or new files in this exact format. "
-                     +"The file path MUST be on the same line as the FILE_PATH tag:\n"
-                     +"<<<FILE_PATH>>> path/to/file.ext\n"
-                     +"<<<CONTENT>>>\n"
-                     +"your code here\n"
-                     +"<<<END>>>")}' > /tmp/payload.json
+            SIZE=$(wc -c < "$file" 2>/dev/null || echo 0)
+            if [ "$SIZE" -gt 51200 ] || [ "$SIZE" -eq 0 ]; then continue; fi
 
-          echo "Calling Ollama..."
+            PROJECTED=$((TOTAL_BYTES + SIZE + 200))
+            if [ "$PROJECTED" -gt "$MAX_TOTAL_BYTES" ]; then
+              echo "Context budget reached. Stopping."
+              break
+            fi
+
+            CONTENT=$(head -c "$MAX_FILE_BYTES" "$file")
+            CODEBASE_CONTEXT="${CODEBASE_CONTEXT}--- File: ${file} (${SIZE} bytes) ---\n${CONTENT}\n\n"
+            TOTAL_BYTES=$PROJECTED
+          done < /tmp/selected_files.txt
+
+          echo "Context built: ${TOTAL_BYTES} bytes"
+          echo "$CODEBASE_CONTEXT" > /tmp/codebase_context.txt
+
+      - name: Call Ollama with Full Context
+        id: call_ollama
+        run: |
+          set +e
+
+          ISSUE_NUM="${{ steps.detect_issue_type.outputs.issue_num }}"
+          ISSUE_KIND="${{ steps.detect_issue_type.outputs.issue_kind }}"
+          ISSUE_TITLE="${{ steps.detect_issue_type.outputs.issue_title }}"
+          ISSUE_BODY="${{ github.event.issue.body }}"
+          CODEBASE_CONTEXT=$(cat /tmp/codebase_context.txt)
+
+          if [ "$ISSUE_KIND" = "bug" ]; then
+            TASK="A bug was reported. Investigate and write code to fix it. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>"
+          elif [ "$ISSUE_KIND" = "feature" ]; then
+            TASK="A feature was requested. Write complete, production-ready code to implement this feature. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>"
+          else
+            TASK="An issue was filed. Analyze the request and implement the necessary changes. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>"
+          fi
+
+          jq -n \
+            --arg model "${{ env.OLLAMA_MODEL }}" \
+            --arg repo "${{ github.repository }}" \
+            --arg issue_num "$ISSUE_NUM" \
+            --arg kind "$ISSUE_KIND" \
+            --arg title "$ISSUE_TITLE" \
+            --arg body "$ISSUE_BODY" \
+            --arg ctx "$CODEBASE_CONTEXT" \
+            --arg task "$TASK" \
+            '{
+              model: $model,
+              stream: false,
+              prompt: (
+                "Repository: " + $repo + "\n" +
+                "Issue #" + $issue_num + " (" + $kind + ")\n\n" +
+                "Title: " + $title + "\n\n" +
+                "Description:\n" + $body + "\n\n" +
+                "--- Codebase Context ---\n" + $ctx + "\n\n" +
+                $task
+              )
+            }' > /tmp/payload.json
+
           RESPONSE=""
           RETRY_COUNT=0
-          # Disable errexit so a failed curl doesn't abort the step before retrying
-          set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "Calling Ollama (attempt $RETRY_COUNT)..."
-            
-            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
+            RESPONSE=$(curl -s --fail -X POST ${{ env.OLLAMA_URL }} \
               -H "Content-Type: application/json" \
               -d @/tmp/payload.json 2>&1)
             CURL_RC=$?
-            
             if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama call successful on attempt $RETRY_COUNT."
+              echo "Ollama call successful."
               break
             fi
-            
-            echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
-            sleep 30
+            echo "Ollama call failed. Retrying in ${{ env.RETRY_DELAY }}s..."
+            sleep ${{ env.RETRY_DELAY }}
           done
-          set -e
-          
-          echo "Raw Ollama API Response: $RESPONSE"
+
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
+          echo "--- Ollama output ---"
           cat ollama_raw_output.txt
+          echo "--- End ---"
+
+      - name: Apply Ollama Fixes
+        id: apply_fixes
+        run: |
+          git config --global user.email "devops-bot@akinus21.com"
+          git config --global user.name "DevOps Bot"
+
+          ISSUE_NUM="${{ steps.detect_issue_type.outputs.issue_num }}"
+          CHANGES_MADE=0
 
           awk '
-          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname " path ")"); file=path; next }
+          BEGIN { file = "" }
+          /^<<<FILE_PATH>>>/ {
+            path = $0
+            sub(/^<<<FILE_PATH>>> */, "", path)
+            gsub(/^[ \t]+|[ \t]+$/, "", path)
+            if (path == "") { file = ""; next }
+            print "Creating/modifying file: " path
+            system("mkdir -p $(dirname \"" path "\")")
+            file = path
+            changes++
+            next
+          }
           /^<<<CONTENT>>>/ { next }
-          /^<<<END>>>/ { file=""; next }
-          file != "" { print $0 > file }
-          ' ollama_raw_output.txt
+          /^<<<END>>>/ { file = ""; next }
+          file != "" { print $0 >> file }
+          END { print "TOTAL_CHANGES=" changes }
+          ' ollama_raw_output.txt | tee /tmp/apply_log.txt
 
-      - name: Commit and Push
-        run: |
-          git config --global user.name "DevOps Bot"
-          git config --global user.email "devops-bot@akinus21.com"
-          git add .
-          git commit -m "AI: Implement feature from issue #${{ github.event.issue.number }}" || echo "No changes to commit"
-          git push -f origin feature/issue-${{ github.event.issue.number }}
+          CHANGES_MADE=$(grep '^TOTAL_CHANGES=' /tmp/apply_log.txt | cut -d= -f2)
+          echo "Files changed: $CHANGES_MADE"
+
+          if [ -n "$CHANGES_MADE" ] && [ "$CHANGES_MADE" -gt 0 ] && git diff --stat | grep -qv '^$'; then
+            git add .
+            git commit -m "AI: Address issue #${ISSUE_NUM} (${{ steps.detect_issue_type.outputs.issue_kind }})"
+            git push -f origin "${{ steps.create_branch.outputs.branch_name }}"
+            echo "PUSHED=true" >> $GITHUB_ENV
+          else
+            echo "No changes from Ollama."
+            echo "PUSHED=false" >> $GITHUB_ENV
+          fi
 
       - name: Comment on Issue
         run: |
-          curl -sf -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments" \
+          ISSUE_NUM="${{ github.event.issue.number }}"
+          BRANCH="${{ steps.create_branch.outputs.branch_name }}"
+          PUSHED="${{ env.PUSHED }}"
+
+          if [ "$PUSHED" = "true" ]; then
+            BODY="Branch \`${BRANCH}\` created and AI fix applied. CI build is running — a PR will open automatically when the build passes."
+          else
+            BODY="Branch \`${BRANCH}\` created. The build will now run. If it fails, AI will attempt fixes automatically."
+          fi
+
+          curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/${ISSUE_NUM}/comments" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -H "Content-Type: application/json" \
+            -d "{\"body\": \"$BODY\"}" | jq -r '.html_url // .message'
