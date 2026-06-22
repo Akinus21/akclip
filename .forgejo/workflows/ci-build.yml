@@ -7,8 +7,25 @@ on:
       - fix/*
       - devops
       - main
+    paths:
+      - '**.rs'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/package.json'
+      - '**/go.mod'
+      - '**/go.sum'
+      - '**/Makefile'
+      - '**/CMakeLists.txt'
+      - '**/pyproject.toml'
+      - '**/setup.py'
+      - '**/requirements.txt'
   pull_request:
     types: [closed]
+
+env:
+  OLLAMA_URL: https://ollama.akinus21.com/api/generate
+  OLLAMA_MODEL: minimax-m2.7:cloud
+  RETRY_DELAY: 30
 
 jobs:
   # ============================================================
@@ -19,11 +36,6 @@ jobs:
     container:
       image: forge.akinus21.com/akinus/rust-ci:latest
       options: --privileged
-    outputs:
-      build_status: ${{ env.BUILD_STATUS }}
-      branch_type: ${{ env.BRANCH_TYPE }}
-      pr_target: ${{ env.PR_TARGET }}
-      branch: ${{ env.BRANCH }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -50,7 +62,6 @@ jobs:
 
       - name: Run Build / Tests
         id: build_step
-        continue-on-error: true
         run: |
           BUILD_STATUS="failure"
           
@@ -182,25 +193,20 @@ jobs:
           echo "Raw Ollama API Response: $RESPONSE"
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
 
+          # Configure git identity BEFORE any git operations
+          git config --global user.email "devops-bot@akinus21.com"
+          git config --global user.name "DevOps Bot"
+
           awk '
-          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname \"$path\")"); file=path; next }
+          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname \"" path "\")"); file=path; next }
           /^<<<CONTENT>>>/ { next }
           /^<<<END>>>/ { file=""; next }
           file != "" { print $0 >> file }
           ' ollama_raw_output.txt
 
-          git config --global user.name "DevOps Bot"
-          git config --global user.email "devops-bot@akinus21.com"
           git add .
           git commit -m "AI: Fix build failure on ${{ env.BRANCH }}"
           git push -f origin "${{ env.BRANCH }}"
-
-      - name: Set PR Target Output
-        if: always()
-        run: |
-          echo "branch_type=${{ env.BRANCH_TYPE }}" >> $GITHUB_OUTPUT
-          echo "pr_target=${{ env.PR_TARGET }}" >> $GITHUB_OUTPUT
-          echo "branch=${{ env.BRANCH }}" >> $GITHUB_OUTPUT
 
   # ============================================================
   # JOB 2: Create PR — runs after successful build on issue/devops branches
@@ -230,17 +236,21 @@ jobs:
       image: forge.akinus21.com/akinus/rust-ci:latest
       options: --privileged
     if: needs.build.outputs.build_status == 'success' && needs.build.outputs.branch_type == 'main'
-    outputs:
-      build_status: ${{ env.BUILD_STATUS }}
-      new_tag: ${{ env.VERSION }}
-      artifact_name: ${{ env.ARTIFACT_NAME }}
-      artifact_sha: ${{ env.ARTIFACT_SHA }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.FORGEJOBOT_TOKEN }}
           fetch-depth: 0
+
+      # CRITICAL: Configure git identity BEFORE any git operations
+      - name: Configure Git Identity
+        run: |
+          git config --global user.email "devops-bot@akinus21.com"
+          git config --global user.name "DevOps Bot"
+          echo "Git identity configured:"
+          git config --global user.email
+          git config --global user.name
 
       - name: Determine Previous Tag
         run: |
@@ -349,26 +359,35 @@ jobs:
             sleep 30
           done
 
-          echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
-          RELEASE_NOTES=$(cat ollama_raw_output.txt)
-          echo "RELEASE_NOTES<<EOF"$'\n'"$RELEASE_NOTES"$'\nEOF' >> $GITHUB_ENV
+          RELEASE_NOTES=$(echo "$RESPONSE" | jq -r '.response')
+          echo "RELEASE_NOTES<<EOF" >> $GITHUB_ENV
+          echo "$RELEASE_NOTES" >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+      - name: Create GitHub Release
+        if: env.SKIP_RELEASE != 'true'
+        run: |
+          # Escape newlines in release notes for JSON
+          RELEASE_NOTES_ESCAPED=$(echo "${{ env.RELEASE_NOTES }}" | sed 's/\\/\\\\/g' | sed ':a;N;$!ba;s/\n/\\n/g' | sed 's/"/\\"/g')
+          
+          curl -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases" \
+            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "tag_name": "'"${{ env.VERSION }}"'",
+              "name": "Release '"${{ env.VERSION }}"'",
+              "body": "'"$RELEASE_NOTES_ESCAPED"'",
+              "draft": false
+            }'
 
       - name: Upload Asset to Release
         if: env.SKIP_RELEASE != 'true' && env.ARTIFACT_NAME != ''
         run: |
           curl -s -o /dev/null -w "%{http_code}" \
-            -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/assets/upload" \
+            -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/assets/upload?name=${{ env.ARTIFACT_NAME }}" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -F "attachment=@dist/${{ env.ARTIFACT_NAME }}" \
             "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/tags/${{ env.VERSION }}"
-
-      - name: Create GitHub Release
-        if: env.SKIP_RELEASE != 'true'
-        run: |
-          curl -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d '{"tag_name":"'"${{ env.VERSION }}"'","name":"Release '"${{ env.VERSION }}"'","body":"'"${{ env.RELEASE_NOTES }}"'","draft":false}'
 
       - name: Bump Version
         run: |
@@ -385,17 +404,9 @@ jobs:
           elif [ -f "package.json" ]; then
             node -e "const pkg=require('./package.json');const v=pkg.version.split('.');v[2]++;pkg.version=v.join('.');require('fs').writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');" 
             git add package.json
-            git commit -m "Bump version to $(node -p 'require(\"./package.json\").version') [release-bot-skip]"
+            git commit -m "Bump version to $(node -p 'require("./package.json").version') [release-bot-skip]"
             git push origin main
           fi
-
-      - name: Set Release Outputs
-        if: always()
-        run: |
-          echo "build_status=${{ env.BUILD_STATUS }}" >> $GITHUB_OUTPUT
-          echo "new_tag=${{ env.VERSION }}" >> $GITHUB_OUTPUT
-          echo "artifact_name=${{ env.ARTIFACT_NAME }}" >> $GITHUB_OUTPUT
-          echo "artifact_sha=${{ env.ARTIFACT_SHA }}" >> $GITHUB_OUTPUT
 
   # ============================================================
   # JOB 4: Update Homebrew Tap
@@ -441,7 +452,7 @@ jobs:
       - name: Generate Formula
         run: |
           mkdir -p Formula
-          cat > Formula/${REPO_NAME}.rb << 'EOF'
+          cat > Formula/${REPO_NAME}.rb << 'FORMULA_EOF'
           class <%= class_name %> < Formula
             desc "Generated by AI DevOps Pipeline"
             homepage "https://forge.akinus21.com/<%= repo %>"
@@ -457,7 +468,7 @@ jobs:
               assert_match "<%= version %>", shell_output("#{bin}/<%= bin_name %> --version")
             end
           end
-          EOF
+          FORMULA_EOF
           echo "Generated Formula:"
           cat Formula/${REPO_NAME}.rb
 
