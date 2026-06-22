@@ -458,7 +458,7 @@ jobs:
       VERSION: ${{ needs.release.outputs.release_version }}
       ARTIFACT_NAME: ${{ needs.release.outputs.artifact_name }}
       ARTIFACT_SHA: ${{ env.ARTIFACT_SHA }}
-      HOMEBREW Tap URL is external; the brew formula lives in your Homebrew tap repo
+      # HOMEBREW Tap URL is external; the brew formula lives in your Homebrew tap repo
     steps:
       - name: Checkout Homebrew Tap
         uses: actions/checkout@v4
