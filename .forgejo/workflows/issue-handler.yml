@@ -28,13 +28,12 @@ jobs:
       - name: Extract Issue Data
         id: extract_issue
         run: |
-          # Write raw event JSON to file for safe parsing
           cat $GITHUB_EVENT_PATH > /tmp/issue_event.json
 
           ISSUE_NUM=$(jq -r '.issue.number' /tmp/issue_event.json)
           ISSUE_TITLE=$(jq -r '.issue.title' /tmp/issue_event.json)
           ISSUE_BODY=$(jq -r '.issue.body // ""' /tmp/issue_event.json)
-          LABEL_NAMES=$(jq -r '.issue.labels[].name' /tmp/issue_event.json 2>/dev/null | paste -sd',' -)
+          LABEL_NAMES=$(jq -r '.issue.labels[].name' /tmp/issue_event.json 2>/dev/null | paste -sd, -)
 
           echo "issue_num=$ISSUE_NUM" >> $GITHUB_OUTPUT
           echo "issue_title=$ISSUE_TITLE" >> $GITHUB_OUTPUT
@@ -81,8 +80,8 @@ jobs:
             | sort -u \
             | head -n 15)
 
-          PATTERN=$(echo "$KEYWORDS" | paste -sd'|' -)
-          echo "Extracted keywords: $(echo "$KEYWORDS" | paste -sd', ' -)"
+          PATTERN=$(echo "$KEYWORDS" | paste -sd| -)
+          echo "Extracted keywords: $(echo "$KEYWORDS" | paste -sd, -)"
           echo "keyword_pattern=$PATTERN" >> $GITHUB_ENV
           echo "$KEYWORDS" > /tmp/keywords.txt
 
@@ -110,9 +109,9 @@ jobs:
             MATCHED=$(echo "$SOURCE_FILES" | xargs grep -rIlE "$PATTERN" 2>/dev/null | head -n 12)
           fi
 
-          ENTRY=$(echo "$SOURCE_FILES" | grep -E '^./(src/|lib/|pkg/|cmd/|internal/|main|index|app|server|client|api/|Cargo\.toml|package\.json|pyproject\.toml|setup\.py|go\.mod|CMakeLists\.txt|Makefile|README)' | head -n 8)
+          ENTRY=$(echo "$SOURCE_FILES" | grep -E '^./(src/|lib/|pkg/|cmd/|internal/|main|index|app|server|client|api/|Cargo.toml|package.json|pyproject.toml|setup.py|go.mod|CMakeLists.txt|Makefile|README)' | head -n 8)
 
-          RECENT=$(git log --name-only --format='' -n 30 2>/dev/null | grep -v '^$' | grep -v '^\.' | sort -u | head -n 10 | while IFS= read -r f; do
+          RECENT=$(git log --name-only --format= -n 30 2>/dev/null | grep -v '^$' | grep -v '^\.' | sort -u | head -n 10 | while IFS= read -r f; do
             if [ -f "$f" ]; then echo "$f"; fi
           done)
 
@@ -167,14 +166,13 @@ jobs:
           CODEBASE_CONTEXT=$(cat /tmp/codebase_context.txt)
 
           if [ "$ISSUE_KIND" = "bug" ]; then
-            TASK="A bug was reported. Investigate and write code to fix it. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>"
+            TASK="A bug was reported. Investigate and write code to fix it. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format: <<<FILE_PATH>>> path/to/file.ext <<<CONTENT>>> your code here <<<END>>>"
           elif [ "$ISSUE_KIND" = "feature" ]; then
-            TASK="A feature was requested. Write complete, production-ready code to implement this feature. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>"
+            TASK="A feature was requested. Write complete, production-ready code to implement this feature. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format: <<<FILE_PATH>>> path/to/file.ext <<<CONTENT>>> your code here <<<END>>>"
           else
-            TASK="An issue was filed. Analyze the request and implement the necessary changes. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>"
+            TASK="An issue was filed. Analyze the request and implement the necessary changes. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format: <<<FILE_PATH>>> path/to/file.ext <<<CONTENT>>> your code here <<<END>>>"
           fi
 
-          # Build prompt with issue body included
           PROMPT="Repository: ${{ github.repository }}
 Issue #${ISSUE_NUM} (${ISSUE_KIND})
 
@@ -191,11 +189,7 @@ ${TASK}"
           jq -n \
             --arg model "${{ env.OLLAMA_MODEL }}" \
             --arg prompt "$PROMPT" \
-            '{
-              model: $model,
-              stream: false,
-              prompt: $prompt
-            }' > /tmp/payload.json
+            '{model: $model, stream: false, prompt: $prompt}' > /tmp/payload.json
 
           RESPONSE=""
           RETRY_COUNT=0
@@ -265,13 +259,13 @@ ${TASK}"
           ISSUE_NUM="${{ github.event.issue.number }}"
           BRANCH="${{ steps.create_branch.outputs.branch_name }}"
           PUSHED="${{ env.PUSHED }}"
-
+          
           if [ "$PUSHED" = "true" ]; then
-            BODY="Branch \`${BRANCH}\` created and AI fix applied. CI build is running — a PR will open automatically when the build passes."
+            BODY="Branch ${BRANCH} created and AI fix applied. CI build is running - a PR will open automatically when the build passes."
           else
-            BODY="Branch \`${BRANCH}\` created. The build will now run. If it fails, AI will attempt fixes automatically."
+            BODY="Branch ${BRANCH} created. The build will now run. If it fails, AI will attempt fixes automatically."
           fi
-
+          
           curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/${ISSUE_NUM}/comments" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -H "Content-Type: application/json" \
