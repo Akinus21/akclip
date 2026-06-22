@@ -1,6 +1,15 @@
+name: Issue Handler
+
+on:
+  push:
+    branches:
+      - 'issue-*'
+  issues:
+    types: [opened]
+
 jobs:
-  process-feature:
-    if: contains(github.event.issue.labels.*.name, 'enhancement')
+  handle-issue:
+    if: github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'enhancement')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -11,7 +20,8 @@ jobs:
 
       - name: Create Feature Branch
         run: |
-          git checkout -b feature/issue-${{ github.event.issue.number }} || git checkout feature/issue-${{ github.event.issue.number }}
+          git checkout -b feature/issue-${{ github.event.issue.number }} || \
+          git checkout feature/issue-${{ github.event.issue.number }}
 
       - name: Implement Feature with Ollama
         env:
@@ -20,7 +30,7 @@ jobs:
         run: |
           set -e
 
-          # ---- 1. Extract keywords from the issue (drives pertinent file selection) ----
+          # ---- 1. Extract keywords from the issue ----
           KEYWORDS=$(printf '%s\n%s\n' "$ISSUE_TITLE" "$ISSUE_BODY" \
             | tr '[:upper:]' '[:lower:]' \
             | tr -c '[:alnum:]_' '\n' \
@@ -31,7 +41,7 @@ jobs:
           PATTERN=$(echo "$KEYWORDS" | paste -sd'|' -)
           echo "Extracted keywords: $(echo "$KEYWORDS" | paste -sd', ' -)"
 
-          # ---- 2. Candidate source files (skip binaries/lockfiles/build dirs) ----
+          # ---- 2. Candidate source files ----
           SOURCE_FILES=$(find . -type f \
             -not -path './.git/*' -not -path './.forgejo/*' \
             -not -path './node_modules/*' -not -path './target/*' \
@@ -47,7 +57,7 @@ jobs:
             -not -name '*.pyc' -not -name '*.class' -not -name '*.jar' -not -name '*.wasm' \
             | sort)
 
-          # ---- 3. Files mentioning issue keywords = pertinent (top priority) ----
+          # ---- 3. Files mentioning issue keywords ----
           MATCHED=""
           if [ -n "$PATTERN" ]; then
             MATCHED=$(echo "$SOURCE_FILES" | while IFS= read -r f; do
@@ -55,30 +65,28 @@ jobs:
             done | head -n 12)
           fi
 
-          # ---- 4. Entry-point / project-skeleton files always included ----
+          # ---- 4. Entry-point files always included ----
           ENTRY=$(echo "$SOURCE_FILES" | grep -E '^./(src/|lib/|pkg/|cmd/|internal/|main|index|app|server|client|api/|Cargo\.toml|package\.json|pyproject\.toml|setup\.py|go\.mod|CMakeLists\.txt|Makefile|README)' | head -n 8)
 
-          # ---- 5. Merge pertinent + entry + rest, dedupe, cap at 20 ----
+          # ---- 5. Merge and dedupe, cap at 20 files ----
           SELECTED=$(printf '%s\n%s\n%s\n' "$MATCHED" "$ENTRY" "$SOURCE_FILES" | grep -v '^$' | awk '!seen[$0]++' | head -n 20)
           FILE_COUNT=$(echo "$SELECTED" | grep -c .)
-          echo "Selected $FILE_COUNT context files (pertinent matches first)."
+          echo "Selected $FILE_COUNT context files."
 
-          # ---- 6. Build context: skip binary, cap each file at 8KB, skip >50KB ----
+          # ---- 6. Build context, cap each file at 8KB ----
           MAX_FILE_BYTES=8192
           CODEBASE_CONTEXT=$(echo "$SELECTED" | while IFS= read -r file; do
             [ -z "$file" ] && continue
             if ! grep -Iq . "$file" 2>/dev/null; then continue; fi
             SIZE=$(wc -c < "$file")
-            if [ "$SIZE" -gt 51200 ]; then continue; fi
+            [ "$SIZE" -gt 51200 ] && continue
             echo "--- File: $file (${SIZE} bytes) ---"
             head -c "$MAX_FILE_BYTES" "$file"
-            echo
-            echo "--- End $file ---"
-            echo
+            echo; echo
           done)
           echo "Context size: $(printf '%s' "$CODEBASE_CONTEXT" | wc -c) bytes"
 
-          # ---- 7. Assemble prompt in jq (title/body/context as --arg => no shell expansion of user input) ----
+          # ---- 7. Assemble prompt ----
           jq -n --arg model "minimax-m2.7:cloud" \
                 --arg title "$ISSUE_TITLE" \
                 --arg body  "$ISSUE_BODY" \
@@ -91,8 +99,7 @@ jobs:
                      +"Instructions:\n"
                      +"Write complete, production-ready code to implement this feature. "
                      +"Do not modify anything under .forgejo/workflows.\n"
-                     +"Output ONLY the modified or new files in this exact format. "
-                     +"The file path MUST be on the same line as the FILE_PATH tag:\n"
+                     +"Output ONLY the modified or new files in this exact format:\n"
                      +"<<<FILE_PATH>>> path/to/file.ext\n"
                      +"<<<CONTENT>>>\n"
                      +"your code here\n"
@@ -101,37 +108,51 @@ jobs:
           echo "Calling Ollama..."
           RESPONSE=""
           RETRY_COUNT=0
-          # Disable errexit so a failed curl doesn't abort the step before retrying
           set +e
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
-            echo "Calling Ollama (attempt $RETRY_COUNT)..."
-            
+            echo "Attempt $RETRY_COUNT..."
             RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
               -H "Content-Type: application/json" \
               -d @/tmp/payload.json 2>&1)
             CURL_RC=$?
-            
             if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama call successful on attempt $RETRY_COUNT."
+              echo "Ollama successful."
               break
             fi
-            
-            echo "Ollama call failed (exit code: $CURL_RC). Retrying in 30 seconds..."
+            echo "Failed (rc=$CURL_RC), retrying in 30s..."
             sleep 30
           done
           set -e
-          
-          echo "Raw Ollama API Response: $RESPONSE"
+
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
           cat ollama_raw_output.txt
 
+          # ---- 8. Parse and apply Ollama output ----
+          PUSHED=""
           awk '
-          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname " path ")"); file=path; next }
+          /^<<<FILE_PATH>>>/ {
+            path=$0; sub(/^<<<FILE_PATH>>>/, "", path)
+            gsub(/^[ \t]+|[ \t]+$/, "", path)
+            if (path == "") next
+            print "Creating: " path
+            system("mkdir -p $(dirname \"" path "\")")
+            file=path
+            PUSHED="yes"
+            next
+          }
           /^<<<CONTENT>>>/ { next }
           /^<<<END>>>/ { file=""; next }
           file != "" { print $0 > file }
+          END { if (PUSHED == "yes") system("touch /tmp/pushed_marker") }
           ' ollama_raw_output.txt
+
+          if [ -f /tmp/pushed_marker ]; then
+            PUSHED="yes"
+            rm -f /tmp/pushed_marker
+          fi
+
+          echo "PUSHED=$PUSHED" >> $GITHUB_OUTPUT
 
       - name: Commit and Push
         run: |
@@ -142,7 +163,10 @@ jobs:
           git push -f origin feature/issue-${{ github.event.issue.number }}
 
       - name: Comment on Issue
+        if: env.PUSHED == 'yes'
         run: |
+          COMMENT="Feature implementation has been pushed to \`feature/issue-${{ github.event.issue.number }}\`. Building now..."
           curl -sf -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -H "Content-Type: application/json" \
+            -d "{\"body\": $COMMENT}"
