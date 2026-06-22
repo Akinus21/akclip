@@ -25,19 +25,21 @@ jobs:
           git config --global user.name "DevOps Bot"
           git checkout devops
 
-      - name: Detect Issue Type
-        id: detect_issue_type
+      - name: Extract Issue Data
+        id: extract_issue
         run: |
-          ISSUE_NUM="${{ github.event.issue.number }}"
-          ISSUE_TITLE="${{ github.event.issue.title }}"
-          ISSUE_BODY="${{ github.event.issue.body }}"
+          # Write raw event JSON to file for safe parsing
+          cat $GITHUB_EVENT_PATH > /tmp/issue_event.json
+
+          ISSUE_NUM=$(jq -r '.issue.number' /tmp/issue_event.json)
+          ISSUE_TITLE=$(jq -r '.issue.title' /tmp/issue_event.json)
+          ISSUE_BODY=$(jq -r '.issue.body // ""' /tmp/issue_event.json)
+          LABEL_NAMES=$(jq -r '.issue.labels[].name' /tmp/issue_event.json 2>/dev/null | paste -sd',' -)
 
           echo "issue_num=$ISSUE_NUM" >> $GITHUB_OUTPUT
           echo "issue_title=$ISSUE_TITLE" >> $GITHUB_OUTPUT
-          echo "issue_kind=general" >> $GITHUB_OUTPUT
-
-          LABEL_NAMES=$(jq -n --argjson labels "${{ toJSON(github.event.issue.labels) }}" -r '.[].name' 2>/dev/null || echo "")
-          echo "Labels: $LABEL_NAMES"
+          echo "issue_body=$ISSUE_BODY" >> $GITHUB_OUTPUT
+          echo "label_names=$LABEL_NAMES" >> $GITHUB_OUTPUT
 
           ISSUE_KIND="general"
           if echo "$LABEL_NAMES" | grep -qiE 'enhancement|feature|request'; then
@@ -45,14 +47,15 @@ jobs:
           elif echo "$LABEL_NAMES" | grep -qiE 'bug|defect|broken'; then
             ISSUE_KIND="bug"
           fi
-
           echo "issue_kind=$ISSUE_KIND" >> $GITHUB_OUTPUT
+
+          echo "Labels: $LABEL_NAMES"
           echo "Issue #${ISSUE_NUM} (${ISSUE_KIND}): ${ISSUE_TITLE}"
 
       - name: Create Issue Branch
         id: create_branch
         run: |
-          BRANCH_NAME="issue-${{ steps.detect_issue_type.outputs.issue_num }}"
+          BRANCH_NAME="issue-${{ steps.extract_issue.outputs.issue_num }}"
           echo "Creating branch: $BRANCH_NAME from devops"
 
           if git rev-parse --verify "$BRANCH_NAME" >/dev/null 2>&1; then
@@ -67,8 +70,8 @@ jobs:
       - name: Extract Keywords from Issue
         id: extract_keywords
         run: |
-          ISSUE_TITLE="${{ steps.detect_issue_type.outputs.issue_title }}"
-          ISSUE_BODY="${{ github.event.issue.body }}"
+          ISSUE_TITLE="${{ steps.extract_issue.outputs.issue_title }}"
+          ISSUE_BODY="${{ steps.extract_issue.outputs.issue_body }}"
 
           KEYWORDS=$(printf '%s\n%s\n' "$ISSUE_TITLE" "$ISSUE_BODY" \
             | tr '[:upper:]' '[:lower:]' \
@@ -157,9 +160,10 @@ jobs:
         run: |
           set +e
 
-          ISSUE_NUM="${{ steps.detect_issue_type.outputs.issue_num }}"
-          ISSUE_KIND="${{ steps.detect_issue_type.outputs.issue_kind }}"
-          ISSUE_TITLE="${{ steps.detect_issue_type.outputs.issue_title }}"
+          ISSUE_NUM="${{ steps.extract_issue.outputs.issue_num }}"
+          ISSUE_KIND="${{ steps.extract_issue.outputs.issue_kind }}"
+          ISSUE_TITLE="${{ steps.extract_issue.outputs.issue_title }}"
+          ISSUE_BODY="${{ steps.extract_issue.outputs.issue_body }}"
           CODEBASE_CONTEXT=$(cat /tmp/codebase_context.txt)
 
           if [ "$ISSUE_KIND" = "bug" ]; then
@@ -170,24 +174,28 @@ jobs:
             TASK="An issue was filed. Analyze the request and implement the necessary changes. Do NOT modify anything under .forgejo/workflows. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>"
           fi
 
+          # Build prompt with issue body included
+          PROMPT="Repository: ${{ github.repository }}
+Issue #${ISSUE_NUM} (${ISSUE_KIND})
+
+Title: ${ISSUE_TITLE}
+
+Description:
+${ISSUE_BODY}
+
+--- Codebase Context ---
+${CODEBASE_CONTEXT}
+
+${TASK}"
+
           jq -n \
             --arg model "${{ env.OLLAMA_MODEL }}" \
-            --arg repo "${{ github.repository }}" \
-            --arg issue_num "$ISSUE_NUM" \
-            --arg kind "$ISSUE_KIND" \
-            --arg title "$ISSUE_TITLE" \
-            --arg task "$TASK" \
+            --arg prompt "$PROMPT" \
             '{
               model: $model,
               stream: false,
-              prompt: (
-                "Repository: " + $repo + "\n" +
-                "Issue #" + $issue_num + " (" + $kind + ")\n\n" +
-                "Title: " + $title + "\n\n" +
-                "--- Codebase Context ---\n" + (input | join("\n")) + "\n\n" +
-                $task
-              )
-            }' < /tmp/codebase_context.txt > /tmp/payload.json
+              prompt: $prompt
+            }' > /tmp/payload.json
 
           RESPONSE=""
           RETRY_COUNT=0
@@ -217,7 +225,7 @@ jobs:
           git config --global user.email "devops-bot@akinus21.com"
           git config --global user.name "DevOps Bot"
 
-          ISSUE_NUM="${{ steps.detect_issue_type.outputs.issue_num }}"
+          ISSUE_NUM="${{ steps.extract_issue.outputs.issue_num }}"
           CHANGES_MADE=0
 
           awk '
@@ -244,7 +252,7 @@ jobs:
 
           if [ -n "$CHANGES_MADE" ] && [ "$CHANGES_MADE" -gt 0 ] && git diff --stat | grep -qv '^$'; then
             git add .
-            git commit -m "AI: Address issue #${ISSUE_NUM} (${{ steps.detect_issue_type.outputs.issue_kind }})"
+            git commit -m "AI: Address issue #${ISSUE_NUM} (${{ steps.extract_issue.outputs.issue_kind }})"
             git push -f origin "${{ steps.create_branch.outputs.branch_name }}"
             echo "PUSHED=true" >> $GITHUB_ENV
           else
