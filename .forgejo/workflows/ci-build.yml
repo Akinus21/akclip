@@ -54,7 +54,7 @@ jobs:
           BRANCH="${GITHUB_REF#refs/heads/}"
           echo "BRANCH=$BRANCH" >> $GITHUB_ENV
           echo "branch=$BRANCH" >> $GITHUB_OUTPUT
-          
+
           if [[ "$BRANCH" == issue-* ]]; then
             echo "BRANCH_TYPE=issue" >> $GITHUB_ENV
             echo "PR_TARGET=devops" >> $GITHUB_ENV
@@ -78,7 +78,7 @@ jobs:
         id: run_build
         run: |
           BUILD_STATUS="failure"
-          
+
           if [ -f "Cargo.toml" ]; then
             echo "Rust project detected."
             cargo build --release 2>&1 | tee build_output.log
@@ -154,18 +154,18 @@ jobs:
         run: |
           echo "Build failed on ${{ env.BRANCH_TYPE }} branch. Invoking Ollama..."
           ERROR_LOGS=$(cat build_output.log)
-          
+
           RECENT_FILES=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20)
           ALL_FILES=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' | head -20)
           FILES_TO_CONTEXT=$(echo "$RECENT_FILES $ALL_FILES" | tr ' ' '\n' | sort -u | head -20)
-          
+
           CODEBASE_CONTEXT=""
           for file in $FILES_TO_CONTEXT; do
             if [ -f "$file" ] && [ $(stat -c%s "$file" 2>/dev/null || echo 0) -lt 51200 ] && [ $(stat -c%s "$file" 2>/dev/null || echo 0) -gt 0 ]; then
               CODEBASE_CONTEXT="${CODEBASE_CONTEXT}--- File: ${file} ---\n$(cat "$file")\n\n"
             fi
           done
-          
+
           BRANCH_KIND="${{ env.BRANCH_TYPE }}"
           if [ "$BRANCH_KIND" == "issue" ]; then
             TARGET_INFO="PR target: devops"
@@ -202,10 +202,9 @@ jobs:
             echo "Ollama call failed. Retrying in 30 seconds..."
             sleep 30
           done
-          
+
           echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
 
-          # Configure git identity BEFORE any git operations
           git config --global user.email "devops-bot@akinus21.com"
           git config --global user.name "DevOps Bot"
 
@@ -221,7 +220,7 @@ jobs:
           git push -f origin "${{ env.BRANCH }}"
 
   # ============================================================
-  # JOB 2: Create PR — issue → devops OR devops → main
+  # JOB 2: Create PR
   # ============================================================
   create-pr:
     needs: [build]
@@ -234,22 +233,21 @@ jobs:
           BRANCH_NAME="${{ needs.build.outputs.branch }}"
           PR_TARGET="${{ needs.build.outputs.pr_target }}"
           echo "Creating PR: ${BRANCH_NAME} → ${PR_TARGET}"
-          
-          # Check if PR already exists
+
           PR_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls?state=open&head=$BRANCH_NAME")
           EXISTING_PR=$(echo "$PR_JSON" | jq -r '.[0].number' 2>/dev/null)
-          
+
           if [ -n "$EXISTING_PR" ] && [ "$EXISTING_PR" != "null" ]; then
-            echo "PR #$EXISTING_PR already exists for $BRANCH_NAME → $PR_TARGET. Skipping."
+            echo "PR #$EXISTING_PR already exists. Skipping."
             echo "pr_number=$EXISTING_PR" >> $GITHUB_OUTPUT
             exit 0
           fi
-          
+
           RESPONSE=$(curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -H "Content-Type: application/json" \
             -d "{\"head\": \"$BRANCH_NAME\", \"base\": \"$PR_TARGET\", \"title\": \"Merge $BRANCH_NAME\"}")
-          
+
           PR_NUM=$(echo "$RESPONSE" | jq -r '.number' 2>/dev/null)
           if [ -n "$PR_NUM" ] && [ "$PR_NUM" != "null" ]; then
             echo "PR #$PR_NUM created successfully."
@@ -260,7 +258,7 @@ jobs:
           fi
 
   # ============================================================
-  # JOB 3: Release — runs on main after devops merge
+  # JOB 3: Release
   # ============================================================
   release:
     needs: [build]
@@ -276,7 +274,6 @@ jobs:
           token: ${{ secrets.FORGEJOBOT_TOKEN }}
           fetch-depth: 0
 
-      # CRITICAL: Configure git identity BEFORE any git operations
       - name: Configure Git Identity
         run: |
           git config --global user.email "devops-bot@akinus21.com"
@@ -360,7 +357,7 @@ jobs:
         if: env.SKIP_RELEASE != 'true'
         run: |
           COMMITS=$(git log ${{ env.PREV_TAG }}..HEAD --format='%h %s' 2>/dev/null || git log --format='%h %s' -n 20)
-          
+
           if [ -f "Cargo.toml" ]; then PROJECT_TYPE="Rust"
           elif [ -f "package.json" ]; then PROJECT_TYPE="Node.js"
           elif [ -f "go.mod" ]; then PROJECT_TYPE="Go"
@@ -393,16 +390,15 @@ jobs:
             sleep 30
           done
 
-          echo "release_notes<<FORMULA_EOF" >> $GITHUB_ENV
-          echo "$RESPONSE" | jq -r '.response' >> $GITHUB_ENV
-          echo "FORMULA_EOF" >> $GITHUB_ENV
+          # Write release notes to file, then load into GITHUB_ENV
+          echo "$RESPONSE" | jq -r '.response' > /tmp/release_notes.txt
+          echo "release_notes_file=/tmp/release_notes.txt" >> $GITHUB_ENV
 
       - name: Create Release
         if: env.SKIP_RELEASE != 'true'
         run: |
-          # Escape release notes for JSON
-          NOTES_ESCAPED=$(echo "${{ env.release_notes }}" | sed 's/\\/\\\\/g' | sed ':a;N;$!ba;s/\n/\\n/g' | sed 's/"/\\"/g')
-          
+          NOTES_ESCAPED=$(sed 's/\\/\\\\/g; s/"/\\"/g; :a; N; $!ba; s/\n/\\n/g' /tmp/release_notes.txt)
+
           RESPONSE=$(curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -H "Content-Type: application/json" \
@@ -412,7 +408,7 @@ jobs:
               \"body\": \"$NOTES_ESCAPED\",
               \"draft\": false
             }")
-          
+
           RELEASE_ID=$(echo "$RESPONSE" | jq -r '.id' 2>/dev/null)
           echo "release_id=$RELEASE_ID" >> $GITHUB_OUTPUT
           echo "Release created: ${{ env.VERSION }} (ID: $RELEASE_ID)"
@@ -458,7 +454,6 @@ jobs:
       VERSION: ${{ needs.release.outputs.release_version }}
       ARTIFACT_NAME: ${{ needs.release.outputs.artifact_name }}
       ARTIFACT_SHA: ${{ env.ARTIFACT_SHA }}
-      # HOMEBREW Tap URL is external; the brew formula lives in your Homebrew tap repo
     steps:
       - name: Checkout Homebrew Tap
         uses: actions/checkout@v4
@@ -468,7 +463,6 @@ jobs:
           path: homebrew-tap
           fetch-depth: 0
 
-      # CRITICAL: Configure git identity BEFORE any git operations
       - name: Configure Git Identity
         run: |
           git config --global user.email "devops-bot@akinus21.com"
@@ -493,74 +487,43 @@ jobs:
           HOMEBREW_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
         run: |
           cd homebrew-tap
-          
+
           FORMULA_NAME="${{ env.FORMULA_NAME }}"
           VERSION="${{ env.VERSION }}"
           ARTIFACT_NAME="${{ env.ARTIFACT_NAME }}"
-          
-          # Determine download URL — use direct Forgejo URL (grey-cloud bypass)
+
           DOWNLOAD_URL="https://forge.akinus21.com/api/v1/repos/akinus21/devops/releases/assets/download/$ARTIFACT_NAME"
-          
-          # Detect architecture and platform for more precise bottle/sha
-          OS="linux"
-          ARCH="x86_64"
-          
-          if [ -f "Cargo.toml" ]; then
-            # Rust binary
-            FORMULA_CONTENT=$(cat << FORMULA_EOF
-class ${FORMULA_NAME^} < Formula
-  desc "DevOps pipeline tool"
-  homepage "https://forge.akinus21.com/akinus21/devops"
-  url "$DOWNLOAD_URL"
-  sha256 "${ARTIFACT_SHA:-"0000000000000000000000000000000000000000000000000000000000000000"}"
-  license "MIT"
+          SHA="${ARTIFACT_SHA:-"0000000000000000000000000000000000000000000000000000000000000000"}"
 
-  def install
-    bin.install "${FORMULA_NAME}" => "$ARTIFACT_NAME"
-  end
+          FORMULA_FILE="$(tr '-' '_' <<< "${FORMULA_NAME^}")_branch.rb"
 
-  test do
-    system "#{bin}/$ARTIFACT_NAME", "--version"
-  end
-end
-FORMULA_EOF
-)
-          else
-            FORMULA_CONTENT=$(cat << FORMULA_EOF
-class ${FORMULA_NAME^} < Formula
-  desc "DevOps pipeline tool"
-  homepage "https://forge.akinus21.com/akinus21/devops"
-  url "$DOWNLOAD_URL"
-  sha256 "${ARTIFACT_SHA:-"0000000000000000000000000000000000000000000000000000000000000000"}"
-  license "MIT"
+          # Write formula using printf — no heredoc, no delimiter collision
+          printf 'class %s < Formula\n' "${FORMULA_NAME^}" > "$FORMULA_FILE"
+          printf '  desc "DevOps pipeline tool"\n' >> "$FORMULA_FILE"
+          printf '  homepage "https://forge.akinus21.com/akinus21/devops"\n' >> "$FORMULA_FILE"
+          printf '  url "%s"\n' "$DOWNLOAD_URL" >> "$FORMULA_FILE"
+          printf '  sha256 "%s"\n' "$SHA" >> "$FORMULA_FILE"
+          printf '  license "MIT"\n\n' >> "$FORMULA_FILE"
+          printf '  def install\n' >> "$FORMULA_FILE"
+          printf '    bin.install "%s"\n' "$ARTIFACT_NAME" >> "$FORMULA_FILE"
+          printf '  end\n\n' >> "$FORMULA_FILE"
+          printf '  test do\n' >> "$FORMULA_FILE"
+          printf '    system "#{bin}/%s", "--version"\n' "$ARTIFACT_NAME" >> "$FORMULA_FILE"
+          printf '  end\n' >> "$FORMULA_FILE"
+          printf 'end\n' >> "$FORMULA_FILE"
 
-  def install
-    bin.install "$ARTIFACT_NAME"
-  end
-
-  test do
-    system "#{bin}/$ARTIFACT_NAME", "--version"
-  end
-end
-FORMULA_EOF
-)
-          fi
-
-          echo "$FORMULA_CONTENT" > "$(tr '-' '_' <<< "${FORMULA_NAME^}")_branch.rb"
-          
-          # Also update existing formula if it exists
           if [ -f "Formula/${FORMULA_NAME}.rb" ]; then
-            echo "$FORMULA_CONTENT" > "Formula/${FORMULA_NAME}.rb"
+            cp "$FORMULA_FILE" "Formula/${FORMULA_NAME}.rb"
             echo "Updated existing Formula/${FORMULA_NAME}.rb"
           else
-            echo "Created new formula file: $(tr '-' '_' <<< "${FORMULA_NAME^}")_branch.rb"
+            echo "Created new formula file: $FORMULA_FILE"
           fi
 
       - name: Commit and Push Formula
         run: |
           cd homebrew-tap
           git add .
-          
+
           if git diff --staged --quiet; then
             echo "No changes to formula. Skipping commit."
           else
@@ -570,7 +533,7 @@ FORMULA_EOF
           fi
 
   # ============================================================
-  # JOB 5: Tidy Bot — cleanup orphaned issue branches
+  # JOB 5: Tidy Bot
   # ============================================================
   tidy_bot:
     needs: [build]
@@ -588,14 +551,12 @@ FORMULA_EOF
           REPO: ${{ github.repository }}
         run: |
           echo "=== Tidy Bot Started ==="
-          
-          # Get all open issues
+
           OPEN_ISSUES_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/issues?state=open&type=issues&limit=100")
           OPEN_ISSUE_NUMS=$(echo "$OPEN_ISSUES_JSON" | jq -r '.[].number')
-          
-          # Get all branches
+
           BRANCHES=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/branches?limit=100" | jq -r '.[].name')
-          
+
           for BRANCH in $BRANCHES; do
             if [[ "$BRANCH" =~ ^issue-([0-9]+)$ ]]; then
               ISSUE_NUM="${BASH_REMATCH[1]}"
@@ -608,5 +569,5 @@ FORMULA_EOF
               fi
             fi
           done
-          
+
           echo "=== Tidy Bot Finished ==="
