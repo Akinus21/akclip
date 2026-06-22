@@ -5,11 +5,11 @@ on:
     branches:
       - 'issue-*'
   issues:
-    types: [opened]
+    types: [opened, labeled]
 
 jobs:
   handle-issue:
-    if: github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'enhancement')
+    if: github.event_name == 'issues' && (contains(github.event.issue.labels.*.name, 'enhancement') || contains(github.event.issue.labels.*.name, 'bug'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
