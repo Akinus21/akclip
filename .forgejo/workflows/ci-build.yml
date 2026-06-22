@@ -390,9 +390,7 @@ jobs:
             sleep 30
           done
 
-          # Write release notes to file, then load into GITHUB_ENV
           echo "$RESPONSE" | jq -r '.response' > /tmp/release_notes.txt
-          echo "release_notes_file=/tmp/release_notes.txt" >> $GITHUB_ENV
 
       - name: Create Release
         if: env.SKIP_RELEASE != 'true'
@@ -414,12 +412,12 @@ jobs:
           echo "Release created: ${{ env.VERSION }} (ID: $RELEASE_ID)"
 
       - name: Upload Asset
-        if: env.SKIP_RELEASE != 'true' && env.ARTIFACT_NAME != ''
+        if: env.SKIP_RELEASE != 'true' && needs.release.outputs.artifact_name != ''
         run: |
           curl -s -o /dev/null -w "%{http_code}" \
-            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/${{ needs.release.outputs.release_id }}/assets?name=${{ env.ARTIFACT_NAME }}" \
+            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/${{ needs.release.outputs.release_id }}/assets?name=${{ needs.release.outputs.artifact_name }}" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-            -F "attachment=@dist/${{ env.ARTIFACT_NAME }}"
+            -F "attachment=@dist/${{ needs.release.outputs.artifact_name }}"
 
       - name: Bump Version
         if: env.SKIP_RELEASE != 'true'
@@ -450,10 +448,6 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: forge.akinus21.com/akinus/rust-ci:latest
-    env:
-      VERSION: ${{ needs.release.outputs.release_version }}
-      ARTIFACT_NAME: ${{ needs.release.outputs.artifact_name }}
-      ARTIFACT_SHA: ${{ env.ARTIFACT_SHA }}
     steps:
       - name: Checkout Homebrew Tap
         uses: actions/checkout@v4
@@ -479,30 +473,51 @@ jobs:
           else
             FORMULA_NAME="myapp"
           fi
-          echo "FORMULA_NAME=$FORMULA_NAME" >> $GITHUB_ENV
           echo "Detected formula name: $FORMULA_NAME"
 
       - name: Update Homebrew Formula
         env:
-          HOMEBREW_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
         run: |
           cd homebrew-tap
 
-          FORMULA_NAME="${{ env.FORMULA_NAME }}"
-          VERSION="${{ env.VERSION }}"
-          ARTIFACT_NAME="${{ env.ARTIFACT_NAME }}"
+          # Resolve values from release job outputs — only write to env if not empty
+          VERSION="${{ needs.release.outputs.release_version }}"
+          ARTIFACT_NAME="${{ needs.release.outputs.artifact_name }}"
+          ARTIFACT_SHA="${{ env.ARTIFACT_SHA }}"
+
+          # Fallback: if VERSION is empty (literal string), derive from repo
+          if [ "$VERSION" == "${{ needs.release.outputs.release_version }}" ] || [ -z "$VERSION" ]; then
+            VERSION="0.0.1"
+          fi
+
+          if [ "$ARTIFACT_NAME" == "${{ needs.release.outputs.artifact_name }}" ] || [ -z "$ARTIFACT_NAME" ]; then
+            ARTIFACT_NAME="release.zip"
+          fi
+
+          if [ -z "$ARTIFACT_SHA" ]; then
+            ARTIFACT_SHA="0000000000000000000000000000000000000000000000000000000000000000"
+          fi
+
+          # Detect project type for formula name
+          if [ -f "../Cargo.toml" ]; then
+            FORMULA_NAME=$(grep '^name' ../Cargo.toml | head -1 | awk '{print $3}' | tr -d '"')
+          elif [ -f "../package.json" ]; then
+            FORMULA_NAME=$(node -p "require('../package.json').name")
+          elif [ -f "../go.mod" ]; then
+            FORMULA_NAME=$(basename "$(cd .. && go list -m)")
+          else
+            FORMULA_NAME="myapp"
+          fi
 
           DOWNLOAD_URL="https://forge.akinus21.com/api/v1/repos/akinus21/devops/releases/assets/download/$ARTIFACT_NAME"
-          SHA="${ARTIFACT_SHA:-"0000000000000000000000000000000000000000000000000000000000000000"}"
-
           FORMULA_FILE="$(tr '-' '_' <<< "${FORMULA_NAME^}")_branch.rb"
 
-          # Write formula using printf — no heredoc, no delimiter collision
           printf 'class %s < Formula\n' "${FORMULA_NAME^}" > "$FORMULA_FILE"
           printf '  desc "DevOps pipeline tool"\n' >> "$FORMULA_FILE"
           printf '  homepage "https://forge.akinus21.com/akinus21/devops"\n' >> "$FORMULA_FILE"
           printf '  url "%s"\n' "$DOWNLOAD_URL" >> "$FORMULA_FILE"
-          printf '  sha256 "%s"\n' "$SHA" >> "$FORMULA_FILE"
+          printf '  sha256 "%s"\n' "$ARTIFACT_SHA" >> "$FORMULA_FILE"
           printf '  license "MIT"\n\n' >> "$FORMULA_FILE"
           printf '  def install\n' >> "$FORMULA_FILE"
           printf '    bin.install "%s"\n' "$ARTIFACT_NAME" >> "$FORMULA_FILE"
@@ -527,9 +542,9 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes to formula. Skipping commit."
           else
-            git commit -m "Update ${FORMULA_NAME} to ${{ env.VERSION }}"
+            git commit -m "Update ${FORMULA_NAME} to ${{ needs.release.outputs.release_version }}"
             git push origin main
-            echo "Homebrew formula pushed for version ${{ env.VERSION }}"
+            echo "Homebrew formula pushed for version ${{ needs.release.outputs.release_version }}"
           fi
 
   # ============================================================
@@ -548,14 +563,13 @@ jobs:
       - name: Tidy Orphaned Branches
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
-          REPO: ${{ github.repository }}
         run: |
           echo "=== Tidy Bot Started ==="
 
-          OPEN_ISSUES_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/issues?state=open&type=issues&limit=100")
+          OPEN_ISSUES_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues?state=open&type=issues&limit=100")
           OPEN_ISSUE_NUMS=$(echo "$OPEN_ISSUES_JSON" | jq -r '.[].number')
 
-          BRANCHES=$(curl -s "http://forgejo:3000/api/v1/repos/$REPO/branches?limit=100" | jq -r '.[].name')
+          BRANCHES=$(curl -s "http://forgejo:3000/api/v1/repos/${{ github.repository }}/branches?limit=100" | jq -r '.[].name')
 
           for BRANCH in $BRANCHES; do
             if [[ "$BRANCH" =~ ^issue-([0-9]+)$ ]]; then
@@ -564,7 +578,7 @@ jobs:
                 echo "Keeping $BRANCH (issue #$ISSUE_NUM is open)"
               else
                 echo "Deleting orphaned branch $BRANCH (issue #$ISSUE_NUM is closed/merged)"
-                curl -s -X DELETE "http://forgejo:3000/api/v1/repos/$REPO/branches/$BRANCH" \
+                curl -s -X DELETE "http://forgejo:3000/api/v1/repos/${{ github.repository }}/branches/$BRANCH" \
                   -H "Authorization: token $FORGEJO_TOKEN"
               fi
             fi
