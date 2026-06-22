@@ -121,14 +121,17 @@ jobs:
           else
             TASK="Issue filed. Make changes. Do NOT modify anything under .forgejo/workflows. Output ONLY modified/new files as: <<<FILE_PATH>>> path <<<CONTENT>>> content <<<END>>>"
           fi
-          PROMPT="Repository: ${{ github.repository }}
-Issue: #${ISSUE_NUM} (${ISSUE_KIND})
-Title: ${ISSUE_TITLE}
-Description: ${ISSUE_BODY}
---- Codebase Context ---
-${CODEBASE_CONTEXT}
-${TASK}"
-          jq -n --arg model "${{ env.OLLAMA_MODEL }}" --arg prompt "$PROMPT" '{model: $model, stream: false, prompt: $prompt}' > /tmp/payload.json
+          REPO="${{ github.repository }}"
+          jq -n \
+            --arg model "${{ env.OLLAMA_MODEL }}" \
+            --arg repo "$REPO" \
+            --arg issue_num "$ISSUE_NUM" \
+            --arg issue_kind "$ISSUE_KIND" \
+            --arg issue_title "$ISSUE_TITLE" \
+            --arg issue_body "$ISSUE_BODY" \
+            --arg context "$CODEBASE_CONTEXT" \
+            --arg task "$TASK" \
+            '{model: $model, stream: false, prompt: ("Repository: \($repo)\nIssue #\($issue_num) (\($issue_kind))\nTitle: \($issue_title)\nDescription:\n\($issue_body)\n--- Codebase Context ---\n\($context)\n\($task)")}' > /tmp/payload.json
           RETRY_COUNT=0
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
