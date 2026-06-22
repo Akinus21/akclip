@@ -39,7 +39,8 @@ jobs:
           echo "EOF" >> $GITHUB_OUTPUT
 
           # Use jq --argjson to safely parse labels without shell quoting issues
-          LABEL_NAMES=$(jq -n --argjson labels '${{ toJSON(github.event.issue.labels) }}' -r '.[].name' 2>/dev/null || echo "")
+          # Double quotes allow ${{ }} interpolation
+          LABEL_NAMES=$(jq -n --argjson labels "${{ toJSON(github.event.issue.labels) }}" -r '.[].name' 2>/dev/null || echo "")
           echo "Labels: $LABEL_NAMES"
 
           ISSUE_KIND="general"
