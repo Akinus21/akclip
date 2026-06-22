@@ -116,30 +116,29 @@ jobs:
             fi
           done
           
-          PROMPT="You are a senior software developer.
+          PROMPT="You are a senior software developer. \
+          Issue #$ISSUE_NUM: $ISSUE_TITLE
+          
+          Issue Description:
+          $ISSUE_BODY
 
-Issue #$ISSUE_NUM: $ISSUE_TITLE
+          Codebase context:
+          $CODEBASE_CONTEXT
 
-Issue Description:
-$ISSUE_BODY
-
-Codebase context:
-$CODEBASE_CONTEXT
-
-Instructions:
-1. Analyze the issue and codebase to understand the problem
-2. Fix the code to resolve the issue
-3. Output ONLY the modified or new files in this exact format:
-<<<FILE_PATH>>> path/to/file.ext
-<<<CONTENT>>>
-your code here
-<<<END>>>
-
-If no files need to be modified, output:
-<<<FILE_PATH>>> NONE
-<<<CONTENT>>>
-No fix required.
-<<<END>>>"
+          Instructions:
+          1. Analyze the issue and codebase to understand the problem
+          2. Fix the code to resolve the issue
+          3. Output ONLY the modified or new files in this exact format:
+          <<<FILE_PATH>>> path/to/file.ext
+          <<<CONTENT>>>
+          your code here
+          <<<END>>>
+          
+          If no files need to be modified, output:
+          <<<FILE_PATH>>> NONE
+          <<<CONTENT>>>
+          No fix required.
+          <<<END>>>"
 
           jq -n \
             --arg prompt "$PROMPT" \
