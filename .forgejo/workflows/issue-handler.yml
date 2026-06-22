@@ -201,38 +201,43 @@ jobs:
             exit 1
           fi
           
-          # Parse and apply fixes
+          # Parse and apply fixes using case statements (avoids regex issues with <<<)
           FIXED_FILES=0
           while IFS= read -r line; do
-            if [[ "$line" =~ ^<<<FILE_PATH>>> ]]; then
-              FILE_PATH=$(echo "$line" | sed 's/<<<FILE_PATH>>>//' | tr -d ' ')
-              echo "Processing: $FILE_PATH"
-              if [ "$FILE_PATH" != "NONE" ] && [ -n "$FILE_PATH" ]; then
-                # Create directory if needed
-                DIR=$(dirname "$FILE_PATH")
-                mkdir -p "$DIR"
-                
-                # Read content until <<<END>>>
-                CONTENT=""
+            case "$line" in
+              <<<FILE_PATH>>>*)
+                FILE_PATH="${line#<<<FILE_PATH>>>}"
+                FILE_PATH="$(echo "$FILE_PATH" | tr -d ' ')"
+                echo "Processing: $FILE_PATH"
+                if [ "$FILE_PATH" != "NONE" ] && [ -n "$FILE_PATH" ]; then
+                  DIR="$(dirname "$FILE_PATH")"
+                  mkdir -p "$DIR"
+                  reading=true
+                  CONTENT=""
+                  continue
+                fi
                 reading=false
-                while IFS= read -r next_line; do
-                  if [[ "$next_line" =~ ^<<<END>>> ]]; then
-                    break
-                  elif [[ "$next_line" =~ ^<<<CONTENT>>> ]]; then
-                    reading=true
-                    continue
-                  elif $reading; then
-                    CONTENT="${CONTENT}${next_line}"$'\n'
-                  fi
-                done
-                
-                # Write file
-                printf '%s' "$CONTENT" > "$FILE_PATH"
-                git add "$FILE_PATH"
-                FIXED_FILES=$((FIXED_FILES + 1))
-                echo "Applied fix to: $FILE_PATH"
-              fi
-            fi
+                ;;
+              <<<CONTENT>>>*)
+                continue
+                ;;
+              <<<END>>>*)
+                if [ -n "$CONTENT" ] && [ "$FILE_PATH" != "NONE" ]; then
+                  printf '%s' "$CONTENT" > "$FILE_PATH"
+                  git add "$FILE_PATH"
+                  FIXED_FILES=$((FIXED_FILES + 1))
+                  echo "Applied fix to: $FILE_PATH"
+                fi
+                reading=false
+                CONTENT=""
+                FILE_PATH=""
+                ;;
+              *)
+                if [ "$reading" = true ]; then
+                  CONTENT="${CONTENT}${line}"$'\n'
+                fi
+                ;;
+            esac
           done < ollama_output.txt
           
           echo "FIXED_FILES=$FIXED_FILES" >> $GITHUB_ENV
