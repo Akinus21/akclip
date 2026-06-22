@@ -34,9 +34,12 @@ jobs:
 
           echo "issue_num=$ISSUE_NUM" >> $GITHUB_OUTPUT
           echo "issue_title=$ISSUE_TITLE" >> $GITHUB_OUTPUT
+          echo "issue_body<<EOF" >> $GITHUB_OUTPUT
+          echo "$ISSUE_BODY" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
 
-          # Determine issue kind from labels using simple shell string matching
-          LABEL_NAMES=$(echo '${{ toJSON(github.event.issue.labels) }}' | jq -r '.[].name' 2>/dev/null || echo "")
+          # Use jq --argjson to safely parse labels without shell quoting issues
+          LABEL_NAMES=$(jq -n --argjson labels '${{ toJSON(github.event.issue.labels) }}' -r '.[].name' 2>/dev/null || echo "")
           echo "Labels: $LABEL_NAMES"
 
           ISSUE_KIND="general"
