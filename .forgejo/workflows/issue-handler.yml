@@ -65,7 +65,9 @@ jobs:
         run: |
           ISSUE_TITLE="${{ steps.extract_issue.outputs.issue_title }}"
           ISSUE_BODY="${{ steps.extract_issue.outputs.issue_body }}"
-          KEYWORDS=$(printf '%s\n%s\n' "$ISSUE_TITLE" "$ISSUE_BODY" | tr '[:upper:]' '[:lower:]' | tr -c '[:alnum:]_' '\n' | grep -E '^[a-z][a-z0-9_]{2,}$' | grep -vE '^(the|and|for|with|that|this|from|have|when|what|where|which|who|why|how|issue|bug|feature|should|please|would|could|will|your|you|are|not|but|they|was|were|been|has|had|does|into|about|above|below|under|over|then|than|some|such|only|very|more|most|each|both|all|any|can|may|must|its|our|their|here|there|is|of|to|in|on|at|by|an|as|be|do|if|or|so|no|we|my|me|it|repo|github|forgejo|file|files|code|use|using|used|add|new|make|get|set|run|see|want|need|one|two|first|second|after|before|out)$' | sort -u | head -n 15)
+          # Combine title and body, extract alphanumeric words 3+ chars
+          KEYWORDS=$(echo "$ISSUE_TITLE $ISSUE_BODY" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' '\n' | grep -E '^[a-z][a-z0-9_]{2,}$' | grep -vE '^(the|and|for|with|that|this|from|have|when|what|where|which|who|why|how|issue|bug|feature|should|please|would|could|will|your|you|are|not|but|they|was|were|been|has|had|does|into|about|above|below|under|over|then|than|some|such|only|very|more|most|each|both|all|any|can|may|must|its|our|their|here|there|is|of|to|in|on|at|by|an|as|be|do|if|or|so|no|we|my|me|it|repo|github|forgejo|file|files|code|use|using|used|add|new|make|get|set|run|see|want|need|one|two|first|second|after|before|out)$' | sort -u | head -n 15) || true
+          echo "Extracted keywords: $KEYWORDS"
           echo "keyword_pattern=$(echo "$KEYWORDS" | paste -sd| -)" >> $GITHUB_ENV
           echo "$KEYWORDS" > /tmp/keywords.txt
 
