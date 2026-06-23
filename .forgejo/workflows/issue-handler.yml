@@ -9,7 +9,6 @@ env:
   OLLAMA_MODEL: minimax-m2.7:cloud
   MAX_FILE_SIZE: 8192
   MAX_TOTAL_CONTEXT: 204800
-  STOPWORDS: "a,an,the,is,it,in,on,at,to,for,of,with,by,from,as,be,are,was,were,been,being,have,has,had,do,does,did,will,would,should,could,may,can,this,that,these,those,i,we,you,he,she,they,what,which,who,when,where,why,how,all,each,every,both,few,more,most,other,some,such,no,nor,not,only,own,same,so,than,too,very,just,also,now,here,there,then,once,if"
 
 jobs:
   handle-issue:
@@ -28,45 +27,30 @@ jobs:
           EVENT_PATH="$GITHUB_EVENT_PATH"
           echo "Event: ${{ github.event_name }}, Issue: #${{ github.event.issue.number }}"
           
-          # Read issue number directly from JSON file
           ISSUE_NUM=$(jq -r '.issue.number' "$EVENT_PATH")
           echo "issue_num=$ISSUE_NUM" >> $GITHUB_OUTPUT
           
-          # Read action
           ACTION=$(jq -r '.action' "$EVENT_PATH")
           echo "action=$ACTION" >> $GITHUB_OUTPUT
           
-          # Labels can be array or string - handle both cases
-          LABELS_RAW=$(jq -r '.issue.labels' "$EVENT_PATH")
+          # Handle labels - could be string or array depending on Forgejo version
+          LABELS=$(jq -r '
+            if .issue.labels == null then ""
+            elif (.issue.labels | type) == "string" then .issue.labels
+            elif (.issue.labels | type) == "array" then [.issue.labels[].name] | join(",")
+            else ""
+            end
+          ' "$EVENT_PATH")
           
-          # If labels is a string (e.g., "bug"), use it directly
-          # If it's an array of objects with .name field, extract names
-          if echo "$LABELS_RAW" | jq -e 'type == "string"' >/dev/null 2>&1; then
-            LABELS="$LABELS_RAW"
-          else
-            # Check if it's an array of label objects
-            if echo "$LABELS_RAW" | jq -e 'type == "array"' >/dev/null 2>&1; then
-              LABELS=$(echo "$LABELS_RAW" | jq -r '[.[].name] | join(",")')
-            else
-              LABELS=""
-            fi
-          fi
-          
-          echo "Labels found: $LABELS"
+          echo "Labels: $LABELS"
           echo "labels=$LABELS" >> $GITHUB_OUTPUT
 
       - name: Detect Labels
         id: labels
         run: |
           set -e
-          LABELS="${{ fromJSON(github.event).issue.labels[]?.name || [] | join(',') }}"
+          LABELS="${{ steps.validate.outputs.labels }}"
           
-          # Alternative: read directly from event file
-          LABELS=$(jq -r 'if .issue.labels | type == "array" then [.issue.labels[].name] | join(",") else .issue.labels // "" end' "$GITHUB_EVENT_PATH")
-          
-          echo "Processing labels: $LABELS"
-          
-          # Check for specific labels (case-insensitive)
           HAS_BUG=0
           HAS_HELP_WANTED=0
           HAS_DUPLICATE=0
@@ -83,15 +67,14 @@ jobs:
           echo "has_bug=$HAS_BUG" >> $GITHUB_OUTPUT
           echo "has_help_wanted=$HAS_HELP_WANTED" >> $GITHUB_OUTPUT
           echo "has_duplicate=$HAS_DUPLICATE" >> $GITHUB_OUTPUT
-          echo "Label detection complete: bug=$HAS_BUG, help=$HAS_HELP_WANTED, dup=$HAS_DUPLICATE"
+          echo "Label detection: bug=$HAS_BUG, help=$HAS_HELP_WANTED, dup=$HAS_DUPLICATE"
 
       - name: Create Issue Branch
         id: create_branch
         if: ${{ steps.labels.outputs.has_bug == '1' || steps.labels.outputs.has_help_wanted == '1' }}
         run: |
           set -e
-          EVENT_PATH="$GITHUB_EVENT_PATH"
-          ISSUE_NUM=$(jq -r '.issue.number' "$EVENT_PATH")
+          ISSUE_NUM=$(jq -r '.issue.number' "$GITHUB_EVENT_PATH")
           BRANCH_NAME="issue-$ISSUE_NUM"
           
           git config --global user.email "devops-bot@akinus21.com"
@@ -99,7 +82,6 @@ jobs:
           git checkout -b "$BRANCH_NAME" 2>/dev/null || git checkout "$BRANCH_NAME"
           git pull origin main --quiet 2>/dev/null || true
           
-          echo "Branch: $BRANCH_NAME"
           echo "branch_name=$BRANCH_NAME" >> $GITHUB_OUTPUT
 
       - name: Prepare Context
@@ -109,49 +91,27 @@ jobs:
           set -e
           EVENT_PATH="$GITHUB_EVENT_PATH"
           
-          # Extract issue title and body for context
           ISSUE_TITLE=$(jq -r '.issue.title // empty' "$EVENT_PATH")
           ISSUE_BODY=$(jq -r '.issue.body // empty' "$EVENT_PATH")
           
-          # Build search terms from title and body
-          SEARCH_TERMS="$ISSUE_TITLE $ISSUE_BODY"
+          KEYWORDS=$(echo "$ISSUE_TITLE $ISSUE_BODY" | tr ' ' '\n' | grep -vE "^(a|an|the|is|it|in|on|at|to|for|of|with|by|from|as|be|are|was|were|been|have|has|had|do|does|did|will|would|should|could|may|can|this|that|these|those|i|we|you|he|she|they|what|which|who|when|where|why|how)$" | grep -vE '^.{0,2}$' | sort -u | tr '\n' ' ' | cut -c1-500)
           
-          # Remove stopwords and extract keywords
-          KEYWORDS=$(echo "$SEARCH_TERMS" | tr ' ' '\n' | grep -vE "^(a|an|the|is|it|in|on|at|to|for|of|with|by|from|as|be|are|was|were|been|being|have|has|had|do|does|did|will|would|should|could|may|can|this|that|these|those|i|we|you|he|she|they|what|which|who|when|where|why|how|all|each|every|both|few|more|most|other|some|such|no|nor|not|only|own|same|so|than|too|very|just|also|now|here|there|then|once|if)$" | grep -vE '^.{0,2}$' | sort -u | tr '\n' ' ' | cut -c1-500)
-          
-          echo "=== Context preparation started ==="
-          echo "Keywords: $KEYWORDS"
-          
-          # Select files using 4-tier priority
           FILES=""
-          
-          # Tier 1: Files matching keywords
           for term in $KEYWORDS; do
             FOUND=$(find . -type f -name "*${term}*" -not -path './.git/*' -not -path './.forgejo/*' -not -path './target/*' 2>/dev/null | head -5 || true)
             FILES="$FILES $FOUND"
           done
           
-          # Tier 2: Recently changed files
           CHANGED=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -10 || true)
           FILES="$FILES $CHANGED"
           
-          # Tier 3: Standard project files
           STANDARD_FILES=$(find . -type f \( -name "*.rs" -o -name "*.js" -o -name "*.ts" -o -name "*.py" -o -name "*.go" -o -name "Cargo.toml" -o -name "package.json" \) -not -path './.git/*' -not -path './.forgejo/*' -not -path './target/*' 2>/dev/null | head -20 || true)
           FILES="$FILES $STANDARD_FILES"
           
-          # Tier 4: Workflow files
-          WORKFLOW_FILES=$(find .forgejo/workflows -name "*.yml" -o -name "*.yaml" 2>/dev/null | head -10 || true)
-          FILES="$FILES $WORKFLOW_FILES"
-          
-          # Deduplicate and limit
           SELECTED_FILES=$(echo "$FILES" | tr ' ' '\n' | sort -u | grep -v '^$' | head -20)
           
-          echo "Files selected: $(echo "$SELECTED_FILES" | wc -l)"
-          
-          # Build context with file content
           CONTEXT=""
           TOTAL_SIZE=0
-          
           for file in $SELECTED_FILES; do
             if [ -f "$file" ]; then
               SIZE=$(stat -c%s "$file" 2>/dev/null || echo 0)
@@ -159,16 +119,13 @@ jobs:
                 CONTENT=$(head -200 "$file" 2>/dev/null || true)
                 CONTEXT="${CONTEXT}=== File: ${file} ===\n${CONTENT}\n\n"
                 TOTAL_SIZE=$((TOTAL_SIZE + SIZE))
-                if [ "$TOTAL_SIZE" -gt "$MAX_TOTAL_CONTEXT" ]; then
-                  break
-                fi
+                [ "$TOTAL_SIZE" -gt "$MAX_TOTAL_CONTEXT" ] && break
               fi
             fi
           done
           
-          # Save context to file for Ollama
           printf "%s" "$CONTEXT" > /tmp/codebase_context.txt
-          echo "=== Context prepared: $(wc -c < /tmp/codebase_context.txt) bytes ==="
+          echo "Context prepared: $(wc -c < /tmp/codebase_context.txt) bytes"
 
       - name: Call Ollama
         id: call_ollama
@@ -180,8 +137,7 @@ jobs:
           ISSUE_NUM=$(jq -r '.issue.number' "$EVENT_PATH")
           ISSUE_TITLE=$(jq -r '.issue.title' "$EVENT_PATH")
           ISSUE_BODY=$(jq -r '.issue.body' "$EVENT_PATH")
-          LABELS=$(jq -r 'if .issue.labels | type == "array" then [.issue.labels[].name] | join(",") else .issue.labels // "" end' "$GITHUB_EVENT_PATH")
-          
+          LABELS="${{ steps.validate.outputs.labels }}"
           BRANCH_KIND="${{ steps.labels.outputs.has_bug == '1' && 'bug' || 'help wanted' }}"
           
           if [ "$BRANCH_KIND" == "bug" ]; then
@@ -190,9 +146,8 @@ jobs:
             TARGET_INFO="This is a help-wanted branch. PR target: devops"
           fi
           
-          CODEBASE_CONTEXT=$(cat /tmp/codebase_context.txt 2>/dev/null || echo "No context available")
+          CODEBASE_CONTEXT=$(cat /tmp/codebase_context.txt 2>/dev/null || echo "No context")
           
-          # Build JSON payload using jq to avoid YAML escaping issues
           jq -n \
             --arg issue_title "$ISSUE_TITLE" \
             --arg issue_body "$ISSUE_BODY" \
@@ -203,26 +158,22 @@ jobs:
             --arg issue_num "$ISSUE_NUM" \
             '{
               model: "minimax-m2.7:cloud",
-              prompt: "You are a senior developer. Issue #\($issue_num): \($issue_title)\n\($issue_body)\nLabels: \($labels)\n\n\($target_info)\n\nCodebase context:\n\($context)\n\nInstructions:\nAnalyze the issue and the codebase. If the issue describes a bug or feature request, fix the relevant code. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>\n\nIf no code changes are needed, output:\n<<<NO_CHANGES_NEEDED>>>",
+              prompt: "Issue #\($issue_num): \($issue_title)\n\($issue_body)\nLabels: \($labels)\n\n\($target_info)\n\nCodebase:\n\($context)\n\nOutput files in format:\n<<<FILE_PATH>>> path\n<<<CONTENT>>>\ncode\n<<<END>>>",
               stream: false
             }' > /tmp/payload.json
           
-          echo "Calling Ollama for issue #$ISSUE_NUM..."
-          
-          RESPONSE=""
           RETRY_COUNT=0
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
-            echo "Attempt $RETRY_COUNT..."
+            echo "Ollama attempt $RETRY_COUNT..."
             RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
-              -H "Content-Type: application/json" \
-              -d @/tmp/payload.json 2>&1)
+              -H "Content-Type: application/json" -d @/tmp/payload.json 2>&1)
             CURL_RC=$?
             if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama call successful."
+              echo "Ollama success"
               break
             fi
-            echo "Ollama call failed (rc=$CURL_RC). Retrying in 30 seconds..."
+            echo "Ollama failed (rc=$CURL_RC). Retry in 30s..."
             sleep 30
           done
           
@@ -239,14 +190,12 @@ jobs:
           
           OLLAMA_OUTPUT=$(cat /tmp/ollama_output.txt)
           
-          # Check if no changes needed
           if echo "$OLLAMA_OUTPUT" | grep -q "<<<NO_CHANGES_NEEDED>>>"; then
-            echo "No code changes needed for this issue."
+            echo "No changes needed"
             echo "no_changes_needed=true" >> $GITHUB_OUTPUT
             exit 0
           fi
           
-          # Parse and apply fixes
           FILES_FIXED=0
           current_file=""
           current_content=""
@@ -259,14 +208,12 @@ jobs:
                 current_content=""
                 in_content=true
                 ;;
-              <<<CONTENT>>>*)
-                in_content=true
-                ;;
+              <<<CONTENT>>>*) ;;
               <<<END>>>*)
                 if [ -n "$current_file" ] && [ -n "$current_content" ]; then
                   mkdir -p "$(dirname "$current_file")"
                   printf "%s" "$current_content" > "$current_file"
-                  echo "Created/updated: $current_file"
+                  echo "Created: $current_file"
                   FILES_FIXED=$((FILES_FIXED + 1))
                 fi
                 current_file=""
@@ -274,9 +221,7 @@ jobs:
                 in_content=false
                 ;;
               *)
-                if [ "$in_content" = true ] && [ -n "$current_file" ]; then
-                  current_content="${current_content}${line}"$'\n'
-                fi
+                [ "$in_content" = true ] && [ -n "$current_file" ] && current_content="${current_content}${line}"$'\n'
                 ;;
             esac
           done < /tmp/ollama_output.txt
@@ -290,15 +235,13 @@ jobs:
         run: |
           set -e
           BRANCH_NAME="${{ steps.create_branch.outputs.branch_name }}"
-          
           git add .
-          
           if git diff --staged --quiet; then
-            echo "No changes to commit."
+            echo "No changes to commit"
           else
-            git commit -m "Fix issue ${{ github.event.issue.number }}: ${{ github.event.issue.title }}"
+            git commit -m "Fix issue ${{ github.event.issue.number }}"
             git push -u origin "$BRANCH_NAME"
-            echo "Changes pushed to $BRANCH_NAME"
+            echo "Pushed to $BRANCH_NAME"
           fi
           echo "commit_done=true" >> $GITHUB_OUTPUT
 
@@ -306,35 +249,28 @@ jobs:
         if: ${{ steps.labels.outputs.has_bug == '1' || steps.labels.outputs.has_help_wanted == '1' }}
         run: |
           set -e
-          EVENT_PATH="$GITHUB_EVENT_PATH"
-          ISSUE_NUM=$(jq -r '.issue.number' "$EVENT_PATH")
+          ISSUE_NUM=$(jq -r '.issue.number' "$GITHUB_EVENT_PATH")
           REPO="${{ github.repository }}"
-          
-          # Determine message based on what happened
           FILES_FIXED="${{ steps.apply_fixes.outputs.files_fixed }}"
           COMMIT_DONE="${{ steps.commit_push.outputs.commit_done }}"
           
           if [ "$COMMIT_DONE" = "true" ]; then
-            MSG="I've analyzed this issue and pushed a fix to the \`issue-${ISSUE_NUM}\` branch. The changes will go through CI and be merged via PR."
+            MSG="I've analyzed this issue and pushed a fix to the \`issue-${ISSUE_NUM}\` branch."
           elif [ "$FILES_FIXED" = "0" ] || [ -z "$FILES_FIXED" ]; then
-            MSG="I've reviewed this issue. The current codebase doesn't require changes to address it, or the fix is not yet determined."
+            MSG="I've reviewed this issue. No code changes needed."
           else
-            MSG="I've analyzed this issue. Changes are ready on the \`issue-${ISSUE_NUM}\` branch."
+            MSG="I've analyzed this issue. Changes ready on \`issue-${ISSUE_NUM}\` branch."
           fi
           
-          # Use printf with JSON escaping
           printf '{"body": "%s"}' "$MSG" > /tmp/comment.json
           
           HTTP_CODE=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
             -X POST "http://forgejo:3000/api/v1/repos/${REPO}/issues/${ISSUE_NUM}/comments" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d @/tmp/comment.json)
+            -H "Content-Type: application/json" -d @/tmp/comment.json)
           
-          echo "Comment HTTP response: $HTTP_CODE"
-          echo "comment_posted=true" >> $GITHUB_OUTPUT
+          echo "Comment HTTP: $HTTP_CODE"
 
       - name: Complete job
         run: |
-          echo "=== Issue handling complete ==="
-          echo "Issue #${{ github.event.issue.number }} processed"
+          echo "=== Issue #$(jq -r '.issue.number' "$GITHUB_EVENT_PATH") handled ==="
