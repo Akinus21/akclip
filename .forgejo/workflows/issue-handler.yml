@@ -9,6 +9,7 @@ env:
   OLLAMA_MODEL: minimax-m2.7:cloud
   MAX_FILE_SIZE: 8192
   MAX_TOTAL_CONTEXT: 204800
+  DEBUG: "true"
 
 jobs:
   handle-issue:
@@ -25,7 +26,16 @@ jobs:
         run: |
           set -e
           EVENT_PATH="$GITHUB_EVENT_PATH"
-          echo "Event: ${{ github.event_name }}, Issue: #${{ github.event.issue.number }}"
+          echo "=========================================="
+          echo "EVENT PAYLOAD DEBUG"
+          echo "=========================================="
+          echo "Event name: ${{ github.event_name }}"
+          echo "Issue number: ${{ github.event.issue.number }}"
+          echo "Issue title: $(jq -r '.issue.title' "$EVENT_PATH")"
+          echo "Issue body preview: $(jq -r '.issue.body' "$EVENT_PATH" | head -c 200)"
+          echo "Action: $(jq -r '.action' "$EVENT_PATH")"
+          echo "Repository: ${{ github.repository }}"
+          echo "=========================================="
           
           ISSUE_NUM=$(jq -r '.issue.number' "$EVENT_PATH")
           echo "issue_num=$ISSUE_NUM" >> $GITHUB_OUTPUT
@@ -34,6 +44,9 @@ jobs:
           echo "action=$ACTION" >> $GITHUB_OUTPUT
           
           # Handle labels - could be string or array depending on Forgejo version
+          echo "DEBUG: Raw labels from JSON:"
+          jq '.issue.labels' "$EVENT_PATH"
+          
           LABELS=$(jq -r '
             if .issue.labels == null then ""
             elif (.issue.labels | type) == "string" then .issue.labels
@@ -42,76 +55,131 @@ jobs:
             end
           ' "$EVENT_PATH")
           
-          echo "Labels: $LABELS"
+          echo "DEBUG: Parsed labels string: [$LABELS]"
           echo "labels=$LABELS" >> $GITHUB_OUTPUT
 
       - name: Detect Labels
         id: labels
         run: |
           set -e
+          echo "=========================================="
+          echo "LABEL DETECTION DEBUG"
+          echo "=========================================="
           LABELS="${{ steps.validate.outputs.labels }}"
+          echo "Input labels: [$LABELS]"
           
           HAS_BUG=0
           HAS_HELP_WANTED=0
           HAS_DUPLICATE=0
           
+          echo "Tokenizing labels by comma..."
           for label in $(echo "$LABELS" | tr ',' ' '); do
+            echo "  Processing label: [$label]"
             label_lower=$(echo "$label" | tr '[:upper:]' '[:lower:]')
+            echo "  Lowercase: [$label_lower]"
             case "$label_lower" in
-              *bug*) HAS_BUG=1 ;;
-              *help*) HAS_HELP_WANTED=1 ;;
-              *duplicate*) HAS_DUPLICATE=1 ;;
+              *bug*) 
+                echo "  -> Matched BUG pattern"
+                HAS_BUG=1 ;;
+              *help*) 
+                echo "  -> Matched HELP_WANTED pattern"
+                HAS_HELP_WANTED=1 ;;
+              *duplicate*) 
+                echo "  -> Matched DUPLICATE pattern"
+                HAS_DUPLICATE=1 ;;
+              *) 
+                echo "  -> No match" ;;
             esac
           done
+          
+          echo "=========================================="
+          echo "LABEL DETECTION RESULTS:"
+          echo "  has_bug=$HAS_BUG"
+          echo "  has_help_wanted=$HAS_HELP_WANTED"
+          echo "  has_duplicate=$HAS_DUPLICATE"
+          echo "=========================================="
           
           echo "has_bug=$HAS_BUG" >> $GITHUB_OUTPUT
           echo "has_help_wanted=$HAS_HELP_WANTED" >> $GITHUB_OUTPUT
           echo "has_duplicate=$HAS_DUPLICATE" >> $GITHUB_OUTPUT
-          echo "Label detection: bug=$HAS_BUG, help=$HAS_HELP_WANTED, dup=$HAS_DUPLICATE"
 
       - name: Create Issue Branch
         id: create_branch
         if: ${{ steps.labels.outputs.has_bug == '1' || steps.labels.outputs.has_help_wanted == '1' }}
         run: |
           set -e
+          echo "=========================================="
+          echo "CREATE ISSUE BRANCH DEBUG"
+          echo "=========================================="
           ISSUE_NUM=$(jq -r '.issue.number' "$GITHUB_EVENT_PATH")
           BRANCH_NAME="issue-$ISSUE_NUM"
           
+          echo "Setting git identity..."
           git config --global user.email "devops-bot@akinus21.com"
           git config --global user.name "DevOps Bot"
+          
+          echo "Current branches:"
+          git branch -a
+          
+          echo "Creating/checking branch: $BRANCH_NAME"
           git checkout -b "$BRANCH_NAME" 2>/dev/null || git checkout "$BRANCH_NAME"
-          git pull origin main --quiet 2>/dev/null || true
+          
+          echo "Verifying branch:"
+          git branch --show-current
+          git rev-parse --abbrev-ref HEAD
           
           echo "branch_name=$BRANCH_NAME" >> $GITHUB_OUTPUT
+          echo "=========================================="
 
       - name: Prepare Context
         id: prepare_context
         if: ${{ steps.labels.outputs.has_bug == '1' || steps.labels.outputs.has_help_wanted == '1' }}
         run: |
           set -e
+          echo "=========================================="
+          echo "PREPARE CONTEXT DEBUG"
+          echo "=========================================="
           EVENT_PATH="$GITHUB_EVENT_PATH"
           
           ISSUE_TITLE=$(jq -r '.issue.title // empty' "$EVENT_PATH")
           ISSUE_BODY=$(jq -r '.issue.body // empty' "$EVENT_PATH")
           
-          KEYWORDS=$(echo "$ISSUE_TITLE $ISSUE_BODY" | tr ' ' '\n' | grep -vE "^(a|an|the|is|it|in|on|at|to|for|of|with|by|from|as|be|are|was|were|been|have|has|had|do|does|did|will|would|should|could|may|can|this|that|these|those|i|we|you|he|she|they|what|which|who|when|where|why|how)$" | grep -vE '^.{0,2}$' | sort -u | tr '\n' ' ' | cut -c1-500)
+          echo "Issue title: $ISSUE_TITLE"
+          echo "Issue body length: $(echo "$ISSUE_BODY" | wc -c)"
           
+          echo "Extracting keywords..."
+          KEYWORDS=$(echo "$ISSUE_TITLE $ISSUE_BODY" | tr ' ' '\n' | grep -vE "^(a|an|the|is|it|in|on|at|to|for|of|with|by|from|as|be|are|was|were|been|have|has|had|do|does|did|will|would|should|could|may|can|this|that|these|those|i|we|you|he|she|they|what|which|who|when|where|why|how)$" | grep -vE '^.{0,2}$' | sort -u | tr '\n' ' ' | cut -c1-500)
+          echo "Keywords: $KEYWORDS"
+          
+          echo "Searching for files matching keywords..."
           FILES=""
           for term in $KEYWORDS; do
+            echo "  Searching for: *$term*"
             FOUND=$(find . -type f -name "*${term}*" -not -path './.git/*' -not -path './.forgejo/*' -not -path './target/*' 2>/dev/null | head -5 || true)
+            if [ -n "$FOUND" ]; then
+              echo "    Found: $FOUND"
+            fi
             FILES="$FILES $FOUND"
           done
           
+          echo "Recent changed files:"
           CHANGED=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -10 || true)
+          echo "$CHANGED"
           FILES="$FILES $CHANGED"
           
+          echo "Standard source files:"
           STANDARD_FILES=$(find . -type f \( -name "*.rs" -o -name "*.js" -o -name "*.ts" -o -name "*.py" -o -name "*.go" -o -name "Cargo.toml" -o -name "package.json" \) -not -path './.git/*' -not -path './.forgejo/*' -not -path './target/*' 2>/dev/null | head -20 || true)
+          echo "$STANDARD_FILES"
           FILES="$FILES $STANDARD_FILES"
           
+          echo "Deduplicating file list..."
           SELECTED_FILES=$(echo "$FILES" | tr ' ' '\n' | sort -u | grep -v '^$' | head -20)
+          echo "Final file count: $(echo "$SELECTED_FILES" | wc -l)"
           
+          echo "Building context..."
           CONTEXT=""
           TOTAL_SIZE=0
+          FILE_COUNT=0
           for file in $SELECTED_FILES; do
             if [ -f "$file" ]; then
               SIZE=$(stat -c%s "$file" 2>/dev/null || echo 0)
@@ -119,19 +187,31 @@ jobs:
                 CONTENT=$(head -200 "$file" 2>/dev/null || true)
                 CONTEXT="${CONTEXT}=== File: ${file} ===\n${CONTENT}\n\n"
                 TOTAL_SIZE=$((TOTAL_SIZE + SIZE))
+                FILE_COUNT=$((FILE_COUNT + 1))
+                echo "  Added: $file ($SIZE bytes)"
                 [ "$TOTAL_SIZE" -gt "$MAX_TOTAL_CONTEXT" ] && break
+              else
+                echo "  Skipped (size=$SIZE): $file"
               fi
+            else
+              echo "  Not a file: $file"
             fi
           done
           
           printf "%s" "$CONTEXT" > /tmp/codebase_context.txt
-          echo "Context prepared: $(wc -c < /tmp/codebase_context.txt) bytes"
+          echo "Context summary:"
+          echo "  Files included: $FILE_COUNT"
+          echo "  Total size: $(wc -c < /tmp/codebase_context.txt) bytes"
+          echo "=========================================="
 
       - name: Call Ollama
         id: call_ollama
         if: ${{ steps.labels.outputs.has_bug == '1' || steps.labels.outputs.has_help_wanted == '1' }}
         run: |
           set -e
+          echo "=========================================="
+          echo "CALL OLLAMA DEBUG"
+          echo "=========================================="
           EVENT_PATH="$GITHUB_EVENT_PATH"
           
           ISSUE_NUM=$(jq -r '.issue.number' "$EVENT_PATH")
@@ -140,14 +220,22 @@ jobs:
           LABELS="${{ steps.validate.outputs.labels }}"
           BRANCH_KIND="${{ steps.labels.outputs.has_bug == '1' && 'bug' || 'help wanted' }}"
           
+          echo "Issue #: $ISSUE_NUM"
+          echo "Title: $ISSUE_TITLE"
+          echo "Labels: $LABELS"
+          echo "Branch kind: $BRANCH_KIND"
+          
           if [ "$BRANCH_KIND" = "bug" ]; then
             TARGET_INFO="This is a bug fix branch. PR target: devops"
           else
             TARGET_INFO="This is a help-wanted branch. PR target: devops"
           fi
+          echo "Target info: $TARGET_INFO"
           
           CODEBASE_CONTEXT=$(cat /tmp/codebase_context.txt 2>/dev/null || echo "No context")
+          echo "Context length: $(echo "$CODEBASE_CONTEXT" | wc -c) bytes"
           
+          echo "Building payload..."
           jq -n \
             --arg issue_title "$ISSUE_TITLE" \
             --arg issue_body "$ISSUE_BODY" \
@@ -162,62 +250,89 @@ jobs:
               stream: false
             }' > /tmp/payload.json
           
+          echo "Payload size: $(wc -c < /tmp/payload.json) bytes"
+          echo "Payload preview (first 500 chars):"
+          head -c 500 /tmp/payload.json
+          echo ""
+          
           RETRY_COUNT=0
           while true; do
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "Ollama attempt $RETRY_COUNT..."
-            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
+            echo "Calling: $OLLAMA_URL"
+            RESPONSE=$(curl -s --fail -X POST "$OLLAMA_URL" \
               -H "Content-Type: application/json" -d @/tmp/payload.json 2>&1)
             CURL_RC=$?
+            echo "Curl exit code: $CURL_RC"
             if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama success"
+              echo "Ollama SUCCESS"
               break
             fi
-            echo "Ollama failed (rc=$CURL_RC). Retry in 30s..."
+            echo "Ollama failed. Response was:"
+            echo "$RESPONSE" | head -c 500
+            echo "Retry in 30s..."
             sleep 30
           done
           
+          echo "Response length: $(echo "$RESPONSE" | wc -c) bytes"
+          echo "Response preview:"
+          echo "$RESPONSE" | jq -r '.response' | head -c 1000
+          echo ""
+          
           echo "$RESPONSE" | jq -r '.response' > /tmp/ollama_output.txt
           echo "ollama_response_saved=true" >> $GITHUB_OUTPUT
+          echo "=========================================="
 
       - name: Apply Fixes
         id: apply_fixes
         if: ${{ steps.labels.outputs.has_bug == '1' || steps.labels.outputs.has_help_wanted == '1' }}
         run: |
           set -e
+          echo "=========================================="
+          echo "APPLY FIXES DEBUG"
+          echo "=========================================="
           git config --global user.email "devops-bot@akinus21.com"
           git config --global user.name "DevOps Bot"
           
           OLLAMA_OUTPUT=$(cat /tmp/ollama_output.txt)
+          echo "Ollama output length: $(echo "$OLLAMA_OUTPUT" | wc -c) bytes"
+          echo "Ollama output preview:"
+          echo "$OLLAMA_OUTPUT" | head -c 2000
+          echo ""
           
           # Check for no-changes marker
           if echo "$OLLAMA_OUTPUT" | grep -q "NO_CHANGES_NEEDED"; then
+            echo "Found NO_CHANGES_NEEDED marker - skipping file writes"
             echo "no_changes_needed=true" >> $GITHUB_OUTPUT
             exit 0
           fi
           
+          echo "Searching for FILE_PATH markers in output..."
+          FILE_COUNT=$(echo "$OLLAMA_OUTPUT" | grep -c "^FILE_PATH:" || echo "0")
+          echo "Found $FILE_COUNT FILE_PATH markers"
+          
           # Parse output - use awk for POSIX compatibility
-          # Look for FILE_PATH: pattern and CONTENT:/END blocks
+          echo "Parsing with awk..."
           echo "$OLLAMA_OUTPUT" | awk '
             BEGIN { file=""; content=""; in_content=0; files_fixed=0 }
             /^FILE_PATH: / {
               # Save previous file if any
               if (file != "" && content != "") {
-                system("mkdir -p \"" substr(file, 11) "\"")
-                system("printf \"%s\" \"" content "\" > \"" substr(file, 11) "\"")
-                print "Created: " substr(file, 11)
+                print "Creating file: " substr(file, 12)
+                system("mkdir -p \"" substr(file, 12) "\"")
+                system("printf \"%s\" \"" content "\" > \"" substr(file, 12) "\"")
                 files_fixed++
               }
               file = $0
               content = ""
-              in_content = 0
+              in_content = 1
+              next
             }
-            /^CONTENT:/ { in_content = 1; next }
             /^END$/ {
               if (file != "" && content != "") {
-                system("mkdir -p \"" substr(file, 11) "\"")
-                system("printf \"%s\" \"" content "\" > \"" substr(file, 11) "\"")
-                print "Created: " substr(file, 11)
+                print "Creating file: " substr(file, 12)
+                system("mkdir -p \"" substr(file, 12) "\"")
+                system("printf \"%s\" \"" content "\" > \"" substr(file, 12) "\"")
                 files_fixed++
               }
               file = ""
@@ -227,16 +342,21 @@ jobs:
             in_content == 1 { content = content $0 "\n" }
             END {
               if (file != "" && content != "") {
-                system("mkdir -p \"" substr(file, 11) "\"")
-                system("printf \"%s\" \"" content "\" > \"" substr(file, 11) "\"")
-                print "Created: " substr(file, 11)
+                print "Creating file: " substr(file, 12)
+                system("mkdir -p \"" substr(file, 12) "\"")
+                system("printf \"%s\" \"" content "\" > \"" substr(file, 12) "\"")
                 files_fixed++
               }
-              print "files_fixed=" files_fixed
+              print "TOTAL_FILES_FIXED=" files_fixed
             }
           ' > /tmp/apply_result.txt
           
-          FILES_FIXED=$(grep "files_fixed=" /tmp/apply_result.txt | tail -1 | cut -d= -f2)
+          cat /tmp/apply_result.txt
+          
+          FILES_FIXED=$(grep "TOTAL_FILES_FIXED=" /tmp/apply_result.txt | tail -1 | cut -d= -f2)
+          echo "=========================================="
+          echo "FILES_FIXED=$FILES_FIXED"
+          echo "=========================================="
           echo "files_fixed=$FILES_FIXED" >> $GITHUB_OUTPUT
 
       - name: Commit and Push
@@ -244,25 +364,55 @@ jobs:
         if: ${{ steps.apply_fixes.outputs.files_fixed != '0' && steps.apply_fixes.outputs.files_fixed != '' }}
         run: |
           set -e
+          echo "=========================================="
+          echo "COMMIT AND PUSH DEBUG"
+          echo "=========================================="
           BRANCH_NAME="${{ steps.create_branch.outputs.branch_name }}"
+          echo "Branch: $BRANCH_NAME"
+          
+          echo "Git status:"
+          git status
+          
+          echo "Git diff --stat:"
+          git diff --stat
+          
+          echo "Staging all files..."
           git add .
+          
+          echo "Checking for changes to commit..."
           if git diff --staged --quiet; then
-            echo "No changes to commit"
+            echo "NO changes to commit"
+            echo "commit_done=false" >> $GITHUB_OUTPUT
           else
+            echo "Changes detected, committing..."
             git commit -m "Fix issue ${{ github.event.issue.number }}"
+            
+            echo "Commit info:"
+            git log -1 --stat
+            
+            echo "Pushing to origin/$BRANCH_NAME..."
             git push -u origin "$BRANCH_NAME"
-            echo "Pushed to $BRANCH_NAME"
+            echo "Push complete"
+            echo "commit_done=true" >> $GITHUB_OUTPUT
           fi
-          echo "commit_done=true" >> $GITHUB_OUTPUT
+          echo "=========================================="
 
       - name: Comment on Issue
         if: ${{ steps.labels.outputs.has_bug == '1' || steps.labels.outputs.has_help_wanted == '1' }}
         run: |
           set -e
+          echo "=========================================="
+          echo "COMMENT ON ISSUE DEBUG"
+          echo "=========================================="
           ISSUE_NUM=$(jq -r '.issue.number' "$GITHUB_EVENT_PATH")
           REPO="${{ github.repository }}"
           FILES_FIXED="${{ steps.apply_fixes.outputs.files_fixed }}"
           COMMIT_DONE="${{ steps.commit_push.outputs.commit_done }}"
+          
+          echo "Issue #: $ISSUE_NUM"
+          echo "Repo: $REPO"
+          echo "Files fixed: $FILES_FIXED"
+          echo "Commit done: $COMMIT_DONE"
           
           if [ "$COMMIT_DONE" = "true" ]; then
             MSG="I've analyzed this issue and pushed a fix to the issue-$ISSUE_NUM branch."
@@ -272,15 +422,31 @@ jobs:
             MSG="I've analyzed this issue. Changes ready on issue-$ISSUE_NUM branch."
           fi
           
+          echo "Comment message: $MSG"
+          
           printf '{"body": "%s"}' "$MSG" > /tmp/comment.json
+          
+          echo "API call:"
+          echo "POST http://forgejo:3000/api/v1/repos/${REPO}/issues/${ISSUE_NUM}/comments"
           
           HTTP_CODE=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
             -X POST "http://forgejo:3000/api/v1/repos/${REPO}/issues/${ISSUE_NUM}/comments" \
             -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
             -H "Content-Type: application/json" -d @/tmp/comment.json)
           
-          echo "Comment HTTP: $HTTP_CODE"
+          echo "HTTP Response Code: $HTTP_CODE"
+          echo "Response body:"
+          cat /tmp/response.txt
+          echo "=========================================="
 
       - name: Complete job
         run: |
-          echo "=== Issue #$(jq -r '.issue.number' "$GITHUB_EVENT_PATH") handled ==="
+          echo "=========================================="
+          echo "WORKFLOW COMPLETE"
+          echo "=========================================="
+          echo "Issue #$(jq -r '.issue.number' "$GITHUB_EVENT_PATH") handled"
+          echo "Bug detected: ${{ steps.labels.outputs.has_bug }}"
+          echo "Help wanted detected: ${{ steps.labels.outputs.has_help_wanted }}"
+          echo "Files fixed: ${{ steps.apply_fixes.outputs.files_fixed }}"
+          echo "Commit pushed: ${{ steps.commit_push.outputs.commit_done }}"
+          echo "=========================================="
