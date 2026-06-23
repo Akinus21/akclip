@@ -158,7 +158,7 @@ jobs:
             --arg issue_num "$ISSUE_NUM" \
             '{
               model: "minimax-m2.7:cloud",
-              prompt: "Issue #\($issue_num): \($issue_title)\n\($issue_body)\nLabels: \($labels)\n\n\($target_info)\n\nCodebase:\n\($context)\n\nOutput files in format:\n<<<FILE_PATH>>> path\n<<<CONTENT>>>\ncode\n<<<END>>>",
+              prompt: "Issue #\($issue_num): \($issue_title)\n\($issue_body)\nLabels: \($labels)\n\n\($target_info)\n\nCodebase:\n\($context)\n\nOutput files in format:\nFILE_PATH: path\nCONTENT:\ncode\nEND",
               stream: false
             }' > /tmp/payload.json
           
@@ -190,43 +190,53 @@ jobs:
           
           OLLAMA_OUTPUT=$(cat /tmp/ollama_output.txt)
           
-          if echo "$OLLAMA_OUTPUT" | grep -q "<<<NO_CHANGES_NEEDED>>>"; then
+          # Check for no-changes marker
+          if echo "$OLLAMA_OUTPUT" | grep -q "NO_CHANGES_NEEDED"; then
             echo "no_changes_needed=true" >> $GITHUB_OUTPUT
             exit 0
           fi
           
-          # Parse output with POSIX sh (no <<< here-strings)
-          FILES_FIXED=0
-          current_file=""
-          current_content=""
-          in_content=false
+          # Parse output - use awk for POSIX compatibility
+          # Look for FILE_PATH: pattern and CONTENT:/END blocks
+          echo "$OLLAMA_OUTPUT" | awk '
+            BEGIN { file=""; content=""; in_content=0; files_fixed=0 }
+            /^FILE_PATH: / {
+              # Save previous file if any
+              if (file != "" && content != "") {
+                system("mkdir -p \"" substr(file, 11) "\"")
+                system("printf \"%s\" \"" content "\" > \"" substr(file, 11) "\"")
+                print "Created: " substr(file, 11)
+                files_fixed++
+              }
+              file = $0
+              content = ""
+              in_content = 0
+            }
+            /^CONTENT:/ { in_content = 1; next }
+            /^END$/ {
+              if (file != "" && content != "") {
+                system("mkdir -p \"" substr(file, 11) "\"")
+                system("printf \"%s\" \"" content "\" > \"" substr(file, 11) "\"")
+                print "Created: " substr(file, 11)
+                files_fixed++
+              }
+              file = ""
+              content = ""
+              in_content = 0
+            }
+            in_content == 1 { content = content $0 "\n" }
+            END {
+              if (file != "" && content != "") {
+                system("mkdir -p \"" substr(file, 11) "\"")
+                system("printf \"%s\" \"" content "\" > \"" substr(file, 11) "\"")
+                print "Created: " substr(file, 11)
+                files_fixed++
+              }
+              print "files_fixed=" files_fixed
+            }
+          ' > /tmp/apply_result.txt
           
-          printf '%s\n' "$OLLAMA_OUTPUT" | while IFS= read -r line; do
-            case "$line" in
-              *<<<FILE_PATH>>>*)
-                current_file=$(echo "$line" | sed 's/.*<<<FILE_PATH>>> *//' | tr -d ' \r')
-                current_content=""
-                in_content=true
-                ;;
-              *<<<END>>>*)
-                if [ -n "$current_file" ] && [ -n "$current_content" ]; then
-                  mkdir -p "$(dirname "$current_file")"
-                  printf '%s' "$current_content" > "$current_file"
-                  echo "Created: $current_file"
-                  FILES_FIXED=$((FILES_FIXED + 1))
-                fi
-                current_file=""
-                current_content=""
-                in_content=false
-                ;;
-              *)
-                if [ "$in_content" = true ] && [ -n "$current_file" ]; then
-                  current_content="${current_content}${line}"$'\n'
-                fi
-                ;;
-            esac
-          done
-          
+          FILES_FIXED=$(grep "files_fixed=" /tmp/apply_result.txt | tail -1 | cut -d= -f2)
           echo "files_fixed=$FILES_FIXED" >> $GITHUB_OUTPUT
 
       - name: Commit and Push
@@ -255,11 +265,11 @@ jobs:
           COMMIT_DONE="${{ steps.commit_push.outputs.commit_done }}"
           
           if [ "$COMMIT_DONE" = "true" ]; then
-            MSG="I've analyzed this issue and pushed a fix to the \`issue-${ISSUE_NUM}\` branch."
+            MSG="I've analyzed this issue and pushed a fix to the issue-$ISSUE_NUM branch."
           elif [ "$FILES_FIXED" = "0" ] || [ -z "$FILES_FIXED" ]; then
             MSG="I've reviewed this issue. No code changes needed."
           else
-            MSG="I've analyzed this issue. Changes ready on \`issue-${ISSUE_NUM}\` branch."
+            MSG="I've analyzed this issue. Changes ready on issue-$ISSUE_NUM branch."
           fi
           
           printf '{"body": "%s"}' "$MSG" > /tmp/comment.json
