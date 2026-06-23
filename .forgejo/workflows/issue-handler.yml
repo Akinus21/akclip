@@ -32,31 +32,58 @@ jobs:
           ISSUE_NUM=$(jq -r '.issue.number' "$EVENT_PATH")
           echo "issue_num=$ISSUE_NUM" >> $GITHUB_OUTPUT
           
-          # Read labels
-          LABELS=$(jq -r '.issue.labels[]?.name // [] | join(",")' "$EVENT_PATH")
-          echo "labels=$LABELS" >> $GITHUB_OUTPUT
-          echo "Labels found: $LABELS"
-          
           # Read action
           ACTION=$(jq -r '.action' "$EVENT_PATH")
           echo "action=$ACTION" >> $GITHUB_OUTPUT
+          
+          # Labels can be array or string - handle both cases
+          LABELS_RAW=$(jq -r '.issue.labels' "$EVENT_PATH")
+          
+          # If labels is a string (e.g., "bug"), use it directly
+          # If it's an array of objects with .name field, extract names
+          if echo "$LABELS_RAW" | jq -e 'type == "string"' >/dev/null 2>&1; then
+            LABELS="$LABELS_RAW"
+          else
+            # Check if it's an array of label objects
+            if echo "$LABELS_RAW" | jq -e 'type == "array"' >/dev/null 2>&1; then
+              LABELS=$(echo "$LABELS_RAW" | jq -r '[.[].name] | join(",")')
+            else
+              LABELS=""
+            fi
+          fi
+          
+          echo "Labels found: $LABELS"
+          echo "labels=$LABELS" >> $GITHUB_OUTPUT
 
       - name: Detect Labels
         id: labels
         run: |
           set -e
-          EVENT_PATH="$GITHUB_EVENT_PATH"
-          LABELS=$(jq -r '.issue.labels[]?.name // empty' "$EVENT_PATH" | tr '\n' ',' | sed 's/,$//')
-          echo "Detected labels: $LABELS"
+          LABELS="${{ fromJSON(github.event).issue.labels[]?.name || [] | join(',') }}"
           
-          # Check for specific labels
-          HAS_BUG=$(echo "$LABELS" | grep -c 'bug' || true)
-          HAS_HELP_WANTED=$(echo "$LABELS" | grep -c 'help wanted' || true)
-          HAS_DUPLICATE=$(echo "$LABELS" | grep -c 'duplicate' || true)
+          # Alternative: read directly from event file
+          LABELS=$(jq -r 'if .issue.labels | type == "array" then [.issue.labels[].name] | join(",") else .issue.labels // "" end' "$GITHUB_EVENT_PATH")
+          
+          echo "Processing labels: $LABELS"
+          
+          # Check for specific labels (case-insensitive)
+          HAS_BUG=0
+          HAS_HELP_WANTED=0
+          HAS_DUPLICATE=0
+          
+          for label in $(echo "$LABELS" | tr ',' ' '); do
+            label_lower=$(echo "$label" | tr '[:upper:]' '[:lower:]')
+            case "$label_lower" in
+              *bug*) HAS_BUG=1 ;;
+              *help*) HAS_HELP_WANTED=1 ;;
+              *duplicate*) HAS_DUPLICATE=1 ;;
+            esac
+          done
           
           echo "has_bug=$HAS_BUG" >> $GITHUB_OUTPUT
           echo "has_help_wanted=$HAS_HELP_WANTED" >> $GITHUB_OUTPUT
           echo "has_duplicate=$HAS_DUPLICATE" >> $GITHUB_OUTPUT
+          echo "Label detection complete: bug=$HAS_BUG, help=$HAS_HELP_WANTED, dup=$HAS_DUPLICATE"
 
       - name: Create Issue Branch
         id: create_branch
@@ -67,6 +94,8 @@ jobs:
           ISSUE_NUM=$(jq -r '.issue.number' "$EVENT_PATH")
           BRANCH_NAME="issue-$ISSUE_NUM"
           
+          git config --global user.email "devops-bot@akinus21.com"
+          git config --global user.name "DevOps Bot"
           git checkout -b "$BRANCH_NAME" 2>/dev/null || git checkout "$BRANCH_NAME"
           git pull origin main --quiet 2>/dev/null || true
           
@@ -84,38 +113,34 @@ jobs:
           ISSUE_TITLE=$(jq -r '.issue.title // empty' "$EVENT_PATH")
           ISSUE_BODY=$(jq -r '.issue.body // empty' "$EVENT_PATH")
           
-          # Extract labels for keyword context
-          LABELS=$(jq -r '.issue.labels[]?.name // empty' "$EVENT_PATH" | tr '\n' ' ')
+          # Build search terms from title and body
+          SEARCH_TERMS="$ISSUE_TITLE $ISSUE_BODY"
           
-          # Build search terms from title, body, and labels
-          SEARCH_TERMS="$ISSUE_TITLE $ISSUE_BODY $LABELS"
+          # Remove stopwords and extract keywords
+          KEYWORDS=$(echo "$SEARCH_TERMS" | tr ' ' '\n' | grep -vE "^(a|an|the|is|it|in|on|at|to|for|of|with|by|from|as|be|are|was|were|been|being|have|has|had|do|does|did|will|would|should|could|may|can|this|that|these|those|i|we|you|he|she|they|what|which|who|when|where|why|how|all|each|every|both|few|more|most|other|some|such|no|nor|not|only|own|same|so|than|too|very|just|also|now|here|there|then|once|if)$" | grep -vE '^.{0,2}$' | sort -u | tr '\n' ' ' | cut -c1-500)
           
-          # Remove stopwords
-          STOPWORDS="$STOPWORDS"
-          KEYWORDS=$(echo "$SEARCH_TERMS" | tr ' ' '\n' | grep -vE "^($STOPWORDS)$" | grep -vE '^.{0,2}$' | sort -u | tr '\n' ' ' | cut -c1-500)
-          
-          echo "=== Context preparation started ===" 
-          echo "Keywords extracted"
+          echo "=== Context preparation started ==="
+          echo "Keywords: $KEYWORDS"
           
           # Select files using 4-tier priority
           FILES=""
           
-          # Tier 1: Files mentioned in issue
+          # Tier 1: Files matching keywords
           for term in $KEYWORDS; do
-            FOUND=$(find . -type f -name "*${term}*" -not -path './.git/*' -not -path './.forgejo/*' -not -path './target/*' 2>/dev/null | head -5)
+            FOUND=$(find . -type f -name "*${term}*" -not -path './.git/*' -not -path './.forgejo/*' -not -path './target/*' 2>/dev/null | head -5 || true)
             FILES="$FILES $FOUND"
           done
           
-          # Tier 2: Source files matching changed paths
-          CHANGED=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -10)
+          # Tier 2: Recently changed files
+          CHANGED=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -10 || true)
           FILES="$FILES $CHANGED"
           
           # Tier 3: Standard project files
-          STANDARD_FILES=$(find . -type f \( -name "*.rs" -o -name "*.js" -o -name "*.ts" -o -name "*.py" -o -name "*.go" -o -name "Cargo.toml" -o -name "package.json" \) -not -path './.git/*' -not -path './.forgejo/*' -not -path './target/*' | head -20)
+          STANDARD_FILES=$(find . -type f \( -name "*.rs" -o -name "*.js" -o -name "*.ts" -o -name "*.py" -o -name "*.go" -o -name "Cargo.toml" -o -name "package.json" \) -not -path './.git/*' -not -path './.forgejo/*' -not -path './target/*' 2>/dev/null | head -20 || true)
           FILES="$FILES $STANDARD_FILES"
           
           # Tier 4: Workflow files
-          WORKFLOW_FILES=$(find .forgejo/workflows -name "*.yml" -o -name "*.yaml" 2>/dev/null | head -10)
+          WORKFLOW_FILES=$(find .forgejo/workflows -name "*.yml" -o -name "*.yaml" 2>/dev/null | head -10 || true)
           FILES="$FILES $WORKFLOW_FILES"
           
           # Deduplicate and limit
@@ -131,7 +156,7 @@ jobs:
             if [ -f "$file" ]; then
               SIZE=$(stat -c%s "$file" 2>/dev/null || echo 0)
               if [ "$SIZE" -lt "$MAX_FILE_SIZE" ] && [ "$SIZE" -gt 0 ]; then
-                CONTENT=$(cat "$file" 2>/dev/null | head -200)
+                CONTENT=$(head -200 "$file" 2>/dev/null || true)
                 CONTEXT="${CONTEXT}=== File: ${file} ===\n${CONTENT}\n\n"
                 TOTAL_SIZE=$((TOTAL_SIZE + SIZE))
                 if [ "$TOTAL_SIZE" -gt "$MAX_TOTAL_CONTEXT" ]; then
@@ -142,7 +167,7 @@ jobs:
           done
           
           # Save context to file for Ollama
-          echo -e "$CONTEXT" > /tmp/codebase_context.txt
+          printf "%s" "$CONTEXT" > /tmp/codebase_context.txt
           echo "=== Context prepared: $(wc -c < /tmp/codebase_context.txt) bytes ==="
 
       - name: Call Ollama
@@ -155,8 +180,7 @@ jobs:
           ISSUE_NUM=$(jq -r '.issue.number' "$EVENT_PATH")
           ISSUE_TITLE=$(jq -r '.issue.title' "$EVENT_PATH")
           ISSUE_BODY=$(jq -r '.issue.body' "$EVENT_PATH")
-          
-          LABELS=$(jq -r '.issue.labels[]?.name // empty' "$EVENT_PATH" | tr '\n' ',')
+          LABELS=$(jq -r 'if .issue.labels | type == "array" then [.issue.labels[].name] | join(",") else .issue.labels // "" end' "$GITHUB_EVENT_PATH")
           
           BRANCH_KIND="${{ steps.labels.outputs.has_bug == '1' && 'bug' || 'help wanted' }}"
           
@@ -224,6 +248,9 @@ jobs:
           
           # Parse and apply fixes
           FILES_FIXED=0
+          current_file=""
+          current_content=""
+          in_content=false
           
           while IFS= read -r line; do
             case "$line" in
@@ -310,4 +337,4 @@ jobs:
       - name: Complete job
         run: |
           echo "=== Issue handling complete ==="
-          echo "issue_num=${{ github.event.issue.number }}"
+          echo "Issue #${{ github.event.issue.number }} processed"
