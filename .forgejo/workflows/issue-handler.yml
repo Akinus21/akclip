@@ -140,7 +140,7 @@ jobs:
           LABELS="${{ steps.validate.outputs.labels }}"
           BRANCH_KIND="${{ steps.labels.outputs.has_bug == '1' && 'bug' || 'help wanted' }}"
           
-          if [ "$BRANCH_KIND" == "bug" ]; then
+          if [ "$BRANCH_KIND" = "bug" ]; then
             TARGET_INFO="This is a bug fix branch. PR target: devops"
           else
             TARGET_INFO="This is a help-wanted branch. PR target: devops"
@@ -201,15 +201,17 @@ jobs:
           current_content=""
           in_content=false
           
-          while IFS= read -r line; do
+          echo "$OLLAMA_OUTPUT" | while IFS= read -r line; do
             case "$line" in
-              <<<FILE_PATH>>>*)
+              *<<<FILE_PATH>>>*)
                 current_file=$(echo "$line" | sed 's/<<<FILE_PATH>>> *//' | tr -d ' \r')
                 current_content=""
                 in_content=true
                 ;;
-              <<<CONTENT>>>*) ;;
-              <<<END>>>*)
+              *<<<CONTENT>>>*)
+                in_content=true
+                ;;
+              *<<<END>>>*)
                 if [ -n "$current_file" ] && [ -n "$current_content" ]; then
                   mkdir -p "$(dirname "$current_file")"
                   printf "%s" "$current_content" > "$current_file"
@@ -221,10 +223,12 @@ jobs:
                 in_content=false
                 ;;
               *)
-                [ "$in_content" = true ] && [ -n "$current_file" ] && current_content="${current_content}${line}"$'\n'
+                if [ "$in_content" = true ] && [ -n "$current_file" ]; then
+                  current_content="${current_content}${line}"$'\n'
+                fi
                 ;;
             esac
-          done < /tmp/ollama_output.txt
+          done
           
           echo "Fixed $FILES_FIXED files"
           echo "files_fixed=$FILES_FIXED" >> $GITHUB_OUTPUT
