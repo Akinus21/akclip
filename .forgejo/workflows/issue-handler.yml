@@ -201,11 +201,11 @@ jobs:
             exit 1
           fi
           
-          # Parse and apply fixes using case statements (avoids regex issues with <<<)
+          # Parse and apply fixes - quote patterns to prevent <<< interpretation
           FIXED_FILES=0
           while IFS= read -r line; do
             case "$line" in
-              <<<FILE_PATH>>>*)
+              "<<<FILE_PATH>>>"*)
                 FILE_PATH="${line#<<<FILE_PATH>>>}"
                 FILE_PATH="$(echo "$FILE_PATH" | tr -d ' ')"
                 echo "Processing: $FILE_PATH"
@@ -218,10 +218,10 @@ jobs:
                 fi
                 reading=false
                 ;;
-              <<<CONTENT>>>*)
+              "<<<CONTENT>>>"*)
                 continue
                 ;;
-              <<<END>>>*)
+              "<<<END>>>"*)
                 if [ -n "$CONTENT" ] && [ "$FILE_PATH" != "NONE" ]; then
                   printf '%s' "$CONTENT" > "$FILE_PATH"
                   git add "$FILE_PATH"
