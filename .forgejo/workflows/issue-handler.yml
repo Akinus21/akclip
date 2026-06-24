@@ -20,13 +20,15 @@ jobs:
       branch_name: ${{ steps.analyze.outputs.branch_name }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
-      - name: Set issue context (SAFE)
+      # =========================
+      # SAFE ISSUE EXTRACTION
+      # =========================
+      - name: Extract issue context
         id: ctx
         shell: bash
         run: |
@@ -35,10 +37,14 @@ jobs:
           echo "title=${{ github.event.issue.title }}" >> $GITHUB_OUTPUT
 
           echo "body<<EOF" >> $GITHUB_OUTPUT
-          echo "${{ github.event.issue.body }}" >> $GITHUB_OUTPUT
+          printf "%s" "${{ github.event.issue.body }}" >> $GITHUB_OUTPUT
+          echo "" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
 
-      - name: Analyze issue with Ollama
+      # =========================
+      # TRIAGE (NO YAML STRING INJECTION)
+      # =========================
+      - name: Analyze issue
         id: analyze
         shell: bash
         run: |
@@ -48,23 +54,25 @@ jobs:
           TITLE="${{ steps.ctx.outputs.title }}"
           BODY="${{ steps.ctx.outputs.body }}"
 
+          PROMPT="Analyze issue number $ISSUE_NUM
+          Title: $TITLE
+          Body: $BODY
+          Return ONLY JSON with keys action and branch_name"
+
           PAYLOAD=$(jq -n \
             --arg model "$OLLAMA_MODEL" \
-            --arg prompt "Analyze issue #$ISSUE_NUM\nTitle: $TITLE\nBody: $BODY\nReturn ONLY JSON: {\"action\":\"skip|comment|fix\",\"branch_name\":\"issue-$ISSUE_NUM\"}" \
+            --arg prompt "$PROMPT" \
             '{model:$model,prompt:$prompt,stream:false}')
 
-          RESPONSE=$(curl -s -X POST "$OLLAMA_BASE_URL" \
+          curl -s -X POST "$OLLAMA_BASE_URL" \
             -H "Content-Type: application/json" \
-            -d "$PAYLOAD")
-
-          echo "$RESPONSE" > /tmp/analyze.json
+            -d "$PAYLOAD" > /tmp/resp.json
 
           python3 - << 'PY' >> $GITHUB_OUTPUT
 import json
 
 try:
-    data = json.load(open("/tmp/analyze.json"))
-    raw = data.get("response", "{}")
+    raw = json.load(open("/tmp/resp.json")).get("response","{}")
     obj = json.loads(raw)
 except:
     obj = {}
@@ -73,6 +81,9 @@ print("action=" + obj.get("action","skip"))
 print("branch_name=" + obj.get("branch_name","issue-unknown"))
 PY
 
+  # =========================
+  # COMMENT JOB
+  # =========================
   comment:
     needs: triage
     runs-on: ubuntu-latest
@@ -84,7 +95,7 @@ PY
         run: |
           set -euo pipefail
 
-          jq -n '{body:"Thanks for reporting this issue. We will review it."}' > /tmp/c.json
+          jq -n '{body:"Thanks for reporting this issue."}' > /tmp/c.json
 
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
@@ -92,14 +103,16 @@ PY
             -H "Content-Type: application/json" \
             -d @/tmp/c.json
 
+  # =========================
+  # FIX JOB
+  # =========================
   create-fix-branch:
     needs: triage
     runs-on: ubuntu-latest
     if: needs.triage.outputs.action == 'fix'
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
@@ -114,7 +127,7 @@ PY
           git fetch origin devops || true
           git checkout -b "$BRANCH" origin/devops || git checkout -b "$BRANCH"
 
-      - name: Call Ollama fix
+      - name: Call Ollama
         shell: bash
         run: |
           set -euo pipefail
@@ -122,28 +135,30 @@ PY
           TITLE="${{ github.event.issue.title }}"
           BODY="${{ github.event.issue.body }}"
 
+          PROMPT="Fix issue. Title is $TITLE. Body is $BODY. Return JSON changes array."
+
           PAYLOAD=$(jq -n \
             --arg model "$OLLAMA_MODEL" \
-            --arg prompt "Fix issue:\n$TITLE\n$BODY\nReturn JSON: {\"changes\":[]}" \
+            --arg prompt "$PROMPT" \
             '{model:$model,prompt:$prompt,stream:false}')
 
           curl -s -X POST "$OLLAMA_BASE_URL" \
             -H "Content-Type: application/json" \
-            -d "$PAYLOAD" > /tmp/ollama.json
+            -d "$PAYLOAD" > /tmp/fix.json
 
       - name: Apply fixes
         shell: python3
         run: |
           import json, re, os
 
-          data = json.load(open("/tmp/ollama.json"))
-          raw = data.get("response", "{}")
+          data = json.load(open("/tmp/fix.json"))
+          raw = data.get("response","{}")
 
-          match = re.search(r"\{.*\}", raw, re.DOTALL)
-          if not match:
+          m = re.search(r"\{.*\}", raw, re.DOTALL)
+          if not m:
               exit(0)
 
-          fix = json.loads(match.group())
+          fix = json.loads(m.group())
 
           for c in fix.get("changes", []):
               fp = c.get("file")
@@ -155,12 +170,11 @@ PY
               if op == "delete" and os.path.exists(fp):
                   os.remove(fp)
 
-              elif op in ("create", "modify"):
+              elif op in ("create","modify"):
                   os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
-                  with open(fp, "w") as f:
-                      f.write(c.get("content",""))
+                  open(fp,"w").write(c.get("content",""))
 
-      - name: Commit and push
+      - name: Commit
         shell: bash
         run: |
           set -euo pipefail
@@ -174,15 +188,3 @@ PY
             git commit -m "Fix issue ${{ github.event.issue.number }} $SKIP_MARKER"
             git push origin "${{ needs.triage.outputs.branch_name }}"
           fi
-
-      - name: Comment progress
-        shell: bash
-        run: |
-          jq -n --arg b "${{ needs.triage.outputs.branch_name }}" \
-            '{body:"Fix branch created: " + $b}' > /tmp/c.json
-
-          curl -s -X POST \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
-            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d @/tmp/c.json
