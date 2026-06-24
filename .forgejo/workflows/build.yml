@@ -67,6 +67,10 @@ jobs:
             echo "language=unknown" >> $GITHUB_OUTPUT
           fi
 
+      - name: Setup Rust
+        if: steps.detect.outputs.language == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Rust Build
         if: steps.detect.outputs.language == 'rust'
         run: |
@@ -89,31 +93,22 @@ jobs:
           fi
 
       # =========================
-      # AI FIX (FIXED STRUCTURE)
+      # AI FIX
       # =========================
       - name: Checkout repository (AI fix)
-        if: |
-          failure() &&
-          steps.status.outputs.status == 'failed' &&
-          steps.prepare.outputs.branch_type == 'issue'
+        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
       - name: Get failure context
-        if: |
-          failure() &&
-          steps.status.outputs.status == 'failed' &&
-          steps.prepare.outputs.branch_type == 'issue'
+        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
         run: |
           cat /tmp/build.log /tmp/test.log > /tmp/failure.log 2>/dev/null || echo "Build failed" > /tmp/failure.log
 
       - name: Analyze with Ollama
-        if: |
-          failure() &&
-          steps.status.outputs.status == 'failed' &&
-          steps.prepare.outputs.branch_type == 'issue'
+        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
         id: ollama
         run: |
           FAILURE_CONTEXT=$(cat /tmp/failure.log)
@@ -135,40 +130,29 @@ jobs:
           done
 
       - name: Apply Ollama fixes
-        if: |
-          failure() &&
-          steps.status.outputs.status == 'failed' &&
-          steps.prepare.outputs.branch_type == 'issue'
+        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
         run: |
-          python3 << 'PYEOF'
-          import json, re, os
+          RESPONSE=$(cat /tmp/ollama_fix.json | jq -r '.response // ""')
+          echo "$RESPONSE" | grep -o '{[^}]*}' > /tmp/json_part.txt || true
+          JSON_STR=$(cat /tmp/json_part.txt)
 
-          try:
-              with open("/tmp/ollama_fix.json") as f:
-                  data = json.load(f)
+          if [ -n "$JSON_STR" ]; then
+            FILE=$(echo "$JSON_STR" | grep -o '"file"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+            OP=$(echo "$JSON_STR" | grep -o '"operation"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+            CONTENT=$(echo "$JSON_STR" | grep -o '"content"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 
-              response_text = data.get("response", "")
-              match = re.search(r"\{.*\}", response_text, re.DOTALL)
-
-              if match:
-                  fix = json.loads(match.group())
-                  for c in fix.get("changes", []):
-                      fp = c.get("file", "")
-                      if fp and c.get("operation") in ("create", "modify"):
-                          os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
-                          with open(fp, "w") as f:
-                              f.write(c.get("content", ""))
-                          print(f"Applied: {fp}")
-
-          except Exception as e:
-              print(f"Error: {e}")
-          PYEOF
+            if [ -n "$FILE" ] && [ -n "$OP" ]; then
+              if [ "$OP" = "delete" ]; then
+                [ -f "$FILE" ] && rm "$FILE" && echo "Deleted: $FILE"
+              elif [ "$OP" = "create" ] || [ "$OP" = "modify" ]; then
+                mkdir -p "$(dirname "$FILE")"
+                printf '%s' "$CONTENT" > "$FILE" && echo "Applied: $FILE"
+              fi
+            fi
+          fi
 
       - name: Commit and push fix
-        if: |
-          failure() &&
-          steps.status.outputs.status == 'failed' &&
-          steps.prepare.outputs.branch_type == 'issue'
+        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
         run: |
           git config user.name "devops-bot"
           git config user.email "devops-bot@akinus21.com"
@@ -179,7 +163,6 @@ jobs:
             git push
           fi
 
-      # PR creation unchanged (kept short for sanity)
       - name: Create PR issue-* to devops
         if: success() && steps.prepare.outputs.branch_type == 'issue'
         run: |
@@ -207,6 +190,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Build
         run: cargo build --release
