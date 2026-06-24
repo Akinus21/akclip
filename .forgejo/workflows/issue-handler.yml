@@ -28,17 +28,19 @@ jobs:
         run: |
           set -euo pipefail
 
-          ISSUE_NUM="${{ github.event.issue.number }}"
-          BODY="${{ github.event.issue.body }}"
-
-          PROMPT="Analyze issue #$ISSUE_NUM. Title: ${{ github.event.issue.title }}. Body: $BODY. Return ONLY JSON with keys action and branch_name"
+          PROMPT="Analyze issue. Title: ${{ github.event.issue.title }}. Body: ${{ github.event.issue.body }}. Return ONLY JSON with keys action and branch_name"
 
           PAYLOAD=$(jq -n --arg model "$OLLAMA_MODEL" --arg prompt "$PROMPT" '{model:$model,prompt:$prompt,stream:false}')
 
           curl -s -X POST "$OLLAMA_BASE_URL" -H "Content-Type: application/json" -d "$PAYLOAD" > /tmp/resp.json
 
-          ACTION=$(python3 -c "import json; r=json.load(open('/tmp/resp.json')).get('response',''); print(json.loads(r).get('action','skip') if '{' in r else 'skip')" 2>/dev/null || echo "skip")
-          BRANCH=$(python3 -c "import json; r=json.load(open('/tmp/resp.json')).get('response',''); print(json.loads(r).get('branch_name','issue-${{ github.event.issue.number }}') if '{' in r else 'issue-${{ github.event.issue.number }}')" 2>/dev/null || echo "issue-${{ github.event.issue.number }}")
+          RESPONSE=$(cat /tmp/resp.json | jq -r '.response // ""')
+
+          ACTION=$(echo "$RESPONSE" | grep -o '"action"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"action"[[:space:]]*:[[:space:]]*"\([^"]*\)"/\1/' | head -1)
+          [ -z "$ACTION" ] && ACTION="skip"
+
+          BRANCH=$(echo "$RESPONSE" | grep -o '"branch_name"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"branch_name"[[:space:]]*:[[:space:]]*"\([^"]*\)"/\1/' | head -1)
+          [ -z "$BRANCH" ] && BRANCH="issue-${{ github.event.issue.number }}"
 
           echo "action=$ACTION" >> $GITHUB_OUTPUT
           echo "branch_name=$BRANCH" >> $GITHUB_OUTPUT
@@ -76,40 +78,31 @@ jobs:
       - name: Call Ollama
         run: |
           set -euo pipefail
-          BODY="${{ github.event.issue.body }}"
-          PROMPT="Fix issue. Title: ${{ github.event.issue.title }}. Body: $BODY. Return JSON changes array: {\"changes\": [{\"file\": \"path\", \"operation\": \"create|modify|delete\", \"content\": \"...\"}]}"
+          PROMPT="Fix issue. Title: ${{ github.event.issue.title }}. Body: ${{ github.event.issue.body }}. Return JSON changes array: {\"changes\": [{\"file\": \"path\", \"operation\": \"create|modify|delete\", \"content\": \"...\"}]}"
           PAYLOAD=$(jq -n --arg model "$OLLAMA_MODEL" --arg prompt "$PROMPT" '{model:$model,prompt:$prompt,stream:false}')
           curl -s -X POST "$OLLAMA_BASE_URL" -H "Content-Type: application/json" -d "$PAYLOAD" > /tmp/fix.json
 
       - name: Apply fixes
         run: |
           set -euo pipefail
-          cat > /tmp/apply.py << 'PYEOF'
-import json, re, os
+          RESPONSE=$(cat /tmp/fix.json | jq -r '.response // ""')
+          echo "$RESPONSE" | grep -o '{[^}]*}' > /tmp/json_part.txt || true
+          JSON_STR=$(cat /tmp/json_part.txt)
 
-data = json.load(open("/tmp/fix.json"))
-raw = data.get("response", "{}")
+          if [ -n "$JSON_STR" ]; then
+            FILE=$(echo "$JSON_STR" | grep -o '"file"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+            OP=$(echo "$JSON_STR" | grep -o '"operation"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+            CONTENT=$(echo "$JSON_STR" | grep -o '"content"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 
-m = re.search(r"\{.*\}", raw, re.DOTALL)
-if not m:
-    exit(0)
-
-fix = json.loads(m.group())
-for c in fix.get("changes", []):
-    fp = c.get("file")
-    op = c.get("operation")
-    if not fp:
-        continue
-    if op == "delete" and os.path.exists(fp):
-        os.remove(fp)
-        print(f"Deleted: {fp}")
-    elif op in ("create", "modify"):
-        os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
-        with open(fp, "w") as f:
-            f.write(c.get("content", ""))
-        print(f"Applied: {fp}")
-PYEOF
-          python3 /tmp/apply.py
+            if [ -n "$FILE" ] && [ -n "$OP" ]; then
+              if [ "$OP" = "delete" ]; then
+                [ -f "$FILE" ] && rm "$FILE" && echo "Deleted: $FILE"
+              elif [ "$OP" = "create" ] || [ "$OP" = "modify" ]; then
+                mkdir -p "$(dirname "$FILE")"
+                echo "$CONTENT" > "$FILE" && echo "Applied: $FILE"
+              fi
+            fi
+          fi
 
       - name: Commit
         run: |
