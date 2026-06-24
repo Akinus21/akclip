@@ -156,25 +156,25 @@ PYEOF
         run: |
           VERSION=$(git rev-parse --short HEAD)
           FORMULA=$(cat << 'FORMULA_EOF'
-class Devops < Formula
-  desc "DevOps Automation Tool"
-  homepage "https://github.com/akinus21/devops"
-  url "https://forge.akinus21.com/akinus21/devops/archive/{{ version }}.tar.gz"
-  version "{{ version }}"
-  sha256 "SKIP"
-  
-  def install
-    bin.install "devops"
-  end
-end
-FORMULA_EOF
-          )
-          echo "${FORMULA//\{\{ version \}\}/$VERSION}" > /tmp/devops.rb
+        class Devops < Formula
+          desc "DevOps Automation Tool"
+          homepage "https://github.com/akinus21/devops"
+          url "https://forge.akinus21.com/akinus21/devops/archive/{{ version }}.tar.gz"
+          version "{{ version }}"
+          sha256 "SKIP"
           
-          git checkout main 2>/dev/null || true
-          cp /tmp/devops.rb Formula/devops.rb 2>/dev/null || true
-          git add Formula/devops.rb 2>/dev/null || true
-          if ! git diff --staged --quiet; then
-            git commit -m "Update homebrew formula ${{ env.SKIP_MARKER }}"
-            git push
-          fi
+          def install
+            bin.install "devops"
+          end
+        end
+        FORMULA_EOF
+                  )
+                  echo "${FORMULA//\{\{ version \}\}/$VERSION}" > /tmp/devops.rb
+                  
+                  git checkout main 2>/dev/null || true
+                  cp /tmp/devops.rb Formula/devops.rb 2>/dev/null || true
+                  git add Formula/devops.rb 2>/dev/null || true
+                  if ! git diff --staged --quiet; then
+                    git commit -m "Update homebrew formula ${{ env.SKIP_MARKER }}"
+                    git push
+                  fi
