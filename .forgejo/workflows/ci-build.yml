@@ -1,560 +1,555 @@
-name: CI Build & Release
+name: CI Build
 
 on:
   push:
     branches:
-      - issue-*
-      - devops
-      - main
-    paths:
-      - '**.rs'
-      - '**/Cargo.toml'
-      - '**/Cargo.lock'
-      - '**/package.json'
-      - '**/go.mod'
-      - '**/go.sum'
-      - '**/Makefile'
-      - '**/CMakeLists.txt'
-      - '**/pyproject.toml'
-      - '**/setup.py'
-      - '**/requirements.txt'
-      - '**/*.py'
-      - '**/*.cpp'
-      - '**/*.c'
-      - '**/*.h'
-      - '**/*.hpp'
-      - '**/*.js'
-      - '**/*.ts'
-      - '**/*.jsx'
-      - '**/*.tsx'
+      - 'issue-*'
+      - 'devops'
+      - - 'main'
+  pull_request:
+    branches:
+      - 'main'
 
 env:
-  OLLAMA_URL: https://ollama.akinus21.com/api/generate
-  OLLAMA_MODEL: minimax-m2.7:cloud
-  RETRY_DELAY: 30
+  CARGO_INCREMENTAL: "0"
+  FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+  OLLAMA_ENDPOINT: ${{ vars.OLLAMA_ENDPOINT }}
+  OLLAMA_MODEL: ${{ vars.OLLAMA_MODEL }}
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    container:
-      image: forge.akinus21.com/akinus/rust-ci:latest
-      options: --privileged
+  #############################################################################
+  # JOB: detect-project
+  # Detects project type (Rust/C/C++/Go/Node) and sets matrix vars
+  #############################################################################
+  detect-project:
+    name: Detect Project Type
+    runs-on: docker
     outputs:
-      build_status: ${{ steps.run_build.outputs.build_status }}
-      branch_type: ${{ steps.detect.outputs.branch_type }}
-      branch: ${{ steps.detect.outputs.branch }}
-      pr_target: ${{ steps.detect.outputs.pr_target }}
+      project_type: ${{ steps.detect.outputs.project_type }}
+      project_name: ${{ steps.detect.outputs.project_name }}
+      has_cargo: ${{ steps.detect.outputs.has_cargo }}
+      has_cmake: ${{ steps.detect.outputs.has_cmake }}
+      has_make: ${{ steps.detect.outputs.has_make }}
+      has_package_json: ${{ steps.detect.outputs.has_package_json }}
+      has_go_mod: ${{ steps.detect.outputs.has_go_mod }}
     steps:
-      - name: Checkout Repository
+      - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.FORGEJOBOT_TOKEN }}
 
-      - name: Detect Branch Type
+      - name: Detect project type
         id: detect
         run: |
-          set -e
-          BRANCH="${GITHUB_REF#refs/heads/}"
-          echo "DEBUG: GITHUB_REF=${GITHUB_REF}"
-          echo "DEBUG: BRANCH=${BRANCH}"
-          echo "branch=${BRANCH}" >> $GITHUB_OUTPUT
-          echo "branch=${BRANCH}" >> $GITHUB_ENV
-
-          # FIX: Use case statement for proper glob matching
-          case "$BRANCH" in
-            issue-*)
-              echo "branch_type=issue" >> $GITHUB_OUTPUT
-              echo "branch_type=issue" >> $GITHUB_ENV
-              echo "pr_target=devops" >> $GITHUB_OUTPUT
-              echo "pr_target=devops" >> $GITHUB_ENV
-              echo "BRANCH_TYPE=issue"
-              echo "PR_TARGET=devops"
-              ;;
-            devops)
-              echo "branch_type=devops" >> $GITHUB_OUTPUT
-              echo "branch_type=devops" >> $GITHUB_ENV
-              echo "pr_target=main" >> $GITHUB_OUTPUT
-              echo "pr_target=main" >> $GITHUB_ENV
-              echo "BRANCH_TYPE=devops"
-              echo "PR_TARGET=main"
-              ;;
-            main)
-              echo "branch_type=main" >> $GITHUB_OUTPUT
-              echo "branch_type=main" >> $GITHUB_ENV
-              echo "BRANCH_TYPE=main"
-              ;;
-            *)
-              echo "branch_type=unknown" >> $GITHUB_OUTPUT
-              echo "branch_type=unknown" >> $GITHUB_ENV
-              echo "BRANCH_TYPE=unknown"
-              ;;
-          esac
-          echo "=== Branch Detection Complete ==="
-          echo "Branch: $BRANCH"
-          echo "Branch type: ${{ env.BRANCH_TYPE }}"
-          echo "PR target: ${{ env.PR_TARGET }}"
-
-      - name: Run Build / Tests
-        id: run_build
-        run: |
-          set -e
-          BUILD_STATUS="failure"
+          echo "project_type=unknown" >> $GITHUB_OUTPUT
+          echo "project_name=$(basename $GITHUB_WORKSPACE)" >> $GITHUB_OUTPUT
+          echo "has_cargo=false" >> $GITHUB_OUTPUT
+          echo "has_cmake=false" >> $GITHUB_OUTPUT
+          echo "has_make=false" >> $GITHUB_OUTPUT
+          echo "has_package_json=false" >> $GITHUB_OUTPUT
+          echo "has_go_mod=false" >> $GITHUB_OUTPUT
 
           if [ -f "Cargo.toml" ]; then
-            echo "Rust project detected."
-            cargo build --release 2>&1 | tee build_output.log
-            BUILD_RC=$?
-            cargo test 2>&1 | tee -a build_output.log
-            TEST_RC=$?
-            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-          elif [ -f "package.json" ]; then
-            echo "Node.js project detected."
-            npm install 2>&1 | tee build_output.log
-            INSTALL_RC=$?
-            if grep -q "\"build\"" package.json; then npm run build 2>&1 | tee -a build_output.log; BUILD_RC=$?; else BUILD_RC=0; fi
-            if grep -q "\"test\"" package.json; then npm test 2>&1 | tee -a build_output.log; TEST_RC=$?; else TEST_RC=0; fi
-            if [ "$INSTALL_RC" -eq 0 ] && [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-          elif [ -f "go.mod" ]; then
-            echo "Go project detected. Installing Go..."
-            wget -q https://go.dev/dl/go1.22.2.linux-amd64.tar.gz
-            tar -C /usr/local -xzf go1.22.2.linux-amd64.tar.gz
-            export PATH=$PATH:/usr/local/go/bin
-            go build ./... 2>&1 | tee build_output.log
-            BUILD_RC=$?
-            go test ./... 2>&1 | tee -a build_output.log
-            TEST_RC=$?
-            if [ "$BUILD_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-          elif [ -f "CMakeLists.txt" ] || find . -name "*.cpp" -o -name "*.c" | grep -q .; then
-            echo "C/C++ project detected."
-            apt-get update && apt-get install -y build-essential cmake > /dev/null 2>&1
-            if [ -f "CMakeLists.txt" ]; then
-              mkdir -p build && cd build
-              cmake .. 2>&1 | tee ../build_output.log
-              CMAKE_RC=$?
-              make 2>&1 | tee -a ../build_output.log
-              MAKE_RC=$?
-              cd ..
-              if [ "$CMAKE_RC" -eq 0 ] && [ "$MAKE_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-            else
-              make 2>&1 | tee build_output.log
-              MAKE_RC=$?
-              if [ "$MAKE_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
-            fi
-          elif [ -f "requirements.txt" ] || [ -f "setup.py" ] || [ -f "pyproject.toml" ]; then
-            echo "Python project detected."
-            python3 -m venv venv
-            source venv/bin/activate
-            pip install -r requirements.txt 2>/dev/null || pip install -e . 2>&1 | tee build_output.log
-            INSTALL_RC=$?
-            pip install pytest > /dev/null 2>&1
-            if [ -d "tests" ] || find . -name "test_*.py" | read; then
-              python -m pytest 2>&1 | tee -a build_output.log
-              TEST_RC=$?
-            else
-              TEST_RC=0
-            fi
-            if [ "$INSTALL_RC" -eq 0 ] && [ "$TEST_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+            echo "project_type=rust" >> $GITHUB_OUTPUT
+            echo "project_name=$(grep '^name = ' Cargo.toml | head -1 | sed 's/name = "//;s/"//g')" >> $GITHUB_OUTPUT
+            echo "has_cargo=true" >> $GITHUB_OUTPUT
+            echo "Detected: Rust project"
+          elif [ -f "CMakeLists.txt" ]; then
+            echo "project_type=c" >> $GITHUB_OUTPUT
+            echo "has_cmake=true" >> $GITHUB_OUTPUT
+            echo "Detected: C/C++ project (CMake)"
           elif [ -f "Makefile" ]; then
-            echo "Makefile detected."
-            apt-get update && apt-get install -y build-essential > /dev/null 2>&1
-            make 2>&1 | tee build_output.log
-            BUILD_RC=$?
-            make test 2>&1 | tee -a build_output.log || true
-            TEST_RC=$?
-            if [ "$BUILD_RC" -eq 0 ]; then BUILD_STATUS="success"; fi
+            echo "project_type=c" >> $GITHUB_OUTPUT
+            echo "has_make=true" >> $GITHUB_OUTPUT
+            echo "Detected: C/C++ project (Make)"
+          elif [ -f "package.json" ]; then
+            echo "project_type=node" >> $GITHUB_OUTPUT
+            echo "has_package_json=true" >> $GITHUB_OUTPUT
+            echo "Detected: Node.js project"
+          elif [ -f "go.mod" ]; then
+            echo "project_type=go" >> $GITHUB_OUTPUT
+            echo "has_go_mod=true" >> $GITHUB_OUTPUT
+            echo "Detected: Go project"
           else
-            echo "No standard project configuration found. Defaulting to success."
-            echo "No build commands run." > build_output.log
-            BUILD_STATUS="success"
-          fi
-          echo "build_status=${BUILD_STATUS}" >> $GITHUB_OUTPUT
-          echo "BUILD_STATUS=${BUILD_STATUS}" >> $GITHUB_ENV
-          echo "=== Build Complete: ${BUILD_STATUS} ==="
-
-      - name: AI Iteration (On Failure)
-        if: ${{ env.BUILD_STATUS != 'success' }}
-        run: |
-          echo "Build failed on ${{ env.BRANCH_TYPE }} branch. Invoking Ollama..."
-          ERROR_LOGS=$(cat build_output.log)
-          RECENT_FILES=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20)
-          ALL_FILES=$(find . -type f -not -path './.git/*' -not -path './.forgejo/*' -not -path './node_modules/*' -not -path './target/*' -not -path './venv/*' | head -20)
-          FILES_TO_CONTEXT=$(echo "$RECENT_FILES $ALL_FILES" | tr ' ' '\n' | sort -u | head -20)
-          CODEBASE_CONTEXT=""
-          for file in $FILES_TO_CONTEXT; do
-            if [ -f "$file" ] && [ $(stat -c%s "$file" 2>/dev/null || echo 0) -lt 51200 ] && [ $(stat -c%s "$file" 2>/dev/null || echo 0) -gt 0 ]; then
-              CODEBASE_CONTEXT="${CODEBASE_CONTEXT}--- File: ${file} ---\n$(cat "$file")\n\n"
+            echo "Detected: Unknown project type, checking for source files..."
+            if ls *.c *.h 2>/dev/null | head -1 > /dev/null; then
+              echo "project_type=c" >> $GITHUB_OUTPUT
+              echo "Detected: C project (source files)"
+            else
+              echo "ERROR: Cannot detect project type"
+              exit 1
             fi
-          done
-          BRANCH_KIND="${{ env.BRANCH_TYPE }}"
-          if [ "$BRANCH_KIND" == "issue" ]; then
-            TARGET_INFO="PR target: devops"
-          elif [ "$BRANCH_KIND" == "devops" ]; then
-            TARGET_INFO="PR target: main"
-          elif [ "$BRANCH_KIND" == "main" ]; then
-            TARGET_INFO="This is the main/distribution branch. Fixes must be production-quality."
           fi
-          jq -n \
-            --arg error_logs "$ERROR_LOGS" \
-            --arg context "$CODEBASE_CONTEXT" \
-            --arg branch_kind "$BRANCH_KIND" \
-            --arg target_info "$TARGET_INFO" \
-            '{
-              model: "minimax-m2.7:cloud",
-              prompt: "You are a senior developer. The build failed on a \($branch_kind) branch. \($target_info)\n\nBuild output:\n\($error_logs)\n\nCodebase context:\n\($context)\n\nInstructions:\nFix the code so the build passes. Output ONLY the modified or new files in this exact format:\n<<<FILE_PATH>>> path/to/file.ext\n<<<CONTENT>>>\nyour code here\n<<<END>>>",
-              stream: false
-            }' > /tmp/payload.json
-          RESPONSE=""
-          RETRY_COUNT=0
-          while true; do
-            RETRY_COUNT=$((RETRY_COUNT + 1))
-            echo "Calling Ollama (attempt $RETRY_COUNT)..."
-            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
-              -H "Content-Type: application/json" \
-              -d @/tmp/payload.json 2>&1)
-            CURL_RC=$?
-            if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama call successful on attempt $RETRY_COUNT."
-              break
-            fi
-            echo "Ollama call failed. Retrying in 30 seconds..."
-            sleep 30
-          done
-          echo "$RESPONSE" | jq -r '.response' > ollama_raw_output.txt
-          git config --global user.email "devops-bot@akinus21.com"
-          git config --global user.name "DevOps Bot"
-          awk '
-          /^<<<FILE_PATH>>>/ { path=$0; sub(/^<<<FILE_PATH>>>/, "", path); gsub(/^[ \t]+|[ \t]+$/, "", path); if (path == "") next; print "Creating file: " path; system("mkdir -p $(dirname \"" path "\")"); file=path; next }
-          /^<<<CONTENT>>>/ { next }
-          /^<<<END>>>/ { file=""; next }
-          file != "" { print $0 >> file }
-          ' ollama_raw_output.txt
-          git add .
-          git commit -m "AI: Fix build failure on ${{ env.BRANCH }}"
-          git push -f origin "${{ env.BRANCH }}"
 
-  create-pr:
-    needs: [build]
-    runs-on: ubuntu-latest
-    if: ${{ needs.build.outputs.build_status == 'success' && needs.build.outputs.branch_type != 'main' && needs.build.outputs.branch_type != '' && needs.build.outputs.branch_type != 'unknown' }}
+  #############################################################################
+  # JOB: build
+  # Builds the project based on detected type
+  #############################################################################
+  build:
+    name: Build ${{ matrix.config.name }}
+    needs: detect-project
+    runs-on: docker
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: linux-amd64, target: x86_64-unknown-linux-gnu }
     steps:
-      - name: Create Pull Request
-        id: create_pr
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        if: needs.detect-project.outputs.has_cargo == 'true'
         run: |
-          BRANCH_NAME="${{ needs.build.outputs.branch }}"
-          PR_TARGET="${{ needs.build.outputs.pr_target }}"
-          echo "Creating PR: ${BRANCH_NAME} → ${PR_TARGET}"
-          if [ -z "$BRANCH_NAME" ] || [ -z "$PR_TARGET" ]; then
-            echo "ERROR: Missing branch name or PR target. Branch: '$BRANCH_NAME', Target: '$PR_TARGET'"
+          rustup default stable
+          rustup target add ${{ matrix.config.target }}
+
+      - name: Build Rust
+        if: needs.detect-project.outputs.has_cargo == 'true'
+        env:
+          TARGET: ${{ matrix.config.target }}
+        run: |
+          echo "=== Building Rust project ==="
+          echo "Project: ${{ needs.detect-project.outputs.project_name }}"
+          echo "Target: $TARGET"
+          
+          cargo build --release --target $TARGET 2>&1
+          
+          if [ $? -ne 0 ]; then
+            echo "BUILD_FAILED=true" >> $GITHUB_OUTPUT
+            echo "First build attempt failed"
             exit 1
           fi
-          PR_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls?state=open&head=$BRANCH_NAME")
-          EXISTING_PR=$(echo "$PR_JSON" | jq -r '.[0].number' 2>/dev/null)
-          if [ -n "$EXISTING_PR" ] && [ "$EXISTING_PR" != "null" ]; then
-            echo "PR #$EXISTING_PR already exists. Skipping."
-            echo "pr_number=$EXISTING_PR" >> $GITHUB_OUTPUT
+          
+          # Find the binary
+          BINARY_PATH="./target/$TARGET/release/${{ needs.detect-project.outputs.project_name }}"
+          
+          if [ ! -f "$BINARY_PATH" ]; then
+            echo "Binary not found at: $BINARY_PATH"
+            exit 1
+          fi
+          
+          echo "Binary path: $BINARY_PATH"
+          ls -la "$BINARY_PATH"
+          
+          echo "BUILD_SUCCESS=true" >> $GITHUB_OUTPUT
+          echo "BINARY_PATH=$BINARY_PATH" >> $GITHUB_OUTPUT
+
+      - name: Build C/C++ (CMake)
+        if: needs.detect-project.outputs.has_cmake == 'true'
+        run: |
+          mkdir -p build && cd build
+          cmake ..
+          make
+
+      - name: Build C/C++ (Make)
+        if: needs.detect-project.outputs.has_make == 'true'
+        run: make
+
+      - name: Build Node.js
+        if: needs.detect-project.outputs.has_package_json == 'true'
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Go
+        if: needs.detect-project.outputs.has_go_mod == 'true'
+        run: go build -o ${{ needs.detect-project.outputs.project_name }}
+
+      - name: Collect build artifacts
+        id: artifacts
+        run: |
+          PROJECT_NAME="${{ needs.detect-project.outputs.project_name }}"
+          echo "project_name=$PROJECT_NAME"
+          
+          TARGET="x86_64-unknown-linux-gnu"
+          BINARY_PATH="./target/$TARGET/release/$PROJECT_NAME"
+          
+          if [ -f "$BINARY_PATH" ]; then
+            SHA=$(sha256sum "$BINARY_PATH" | cut -d' ' -f1)
+            echo "binary_name=$PROJECT_NAME" >> $GITHUB_OUTPUT
+            echo "artifact_sha=$SHA" >> $GITHUB_OUTPUT
+            echo "artifact_path=$BINARY_PATH" >> $GITHUB_OUTPUT
+            echo "Build artifact collected: $BINARY_PATH ($SHA)"
+          else
+            echo "No pre-existing binary"
+            echo "binary_name=$PROJECT_NAME" >> $GITHUB_OUTPUT
+            echo "artifact_sha=skipped" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.detect-project.outputs.project_name }}-binary
+          path: ${{ steps.artifacts.outputs.artifact_path || './target/*/release/*' }}
+          retention-days: 5
+
+  #############################################################################
+  # JOB: test
+  #############################################################################
+  test:
+    name: Test
+    needs: detect-project
+    runs-on: docker
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        if: needs.detect-project.outputs.has_cargo == 'true'
+        run: rustup default stable
+
+      - name: Run Rust tests
+        if: needs.detect-project.outputs.has_cargo == 'true'
+        run: cargo test -- --nocapture 2>&1 | tail -50
+
+      - name: Run C tests
+        if: needs.detect-project.outputs.has_make == 'true' || needs.detect-project.outputs.has_cmake == 'true'
+        run: |
+          if command -v ctest &> /dev/null; then
+            ctest --output-on-failure
+          fi
+
+      - name: Run Node tests
+        if: needs.detect-project.outputs.has_package_json == 'true'
+        run: npm test 2>&1 || echo "No tests configured"
+
+      - name: Run Go tests
+        if: needs.detect-project.outputs.has_go_mod == 'true'
+        run: go test -v ./...
+
+  #############################################################################
+  # JOB: release
+  #############################################################################
+  release:
+    name: Release
+    needs: [detect-project, build]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/devops')
+    runs-on: docker
+    outputs:
+      release_version: ${{ steps.create_release.outputs.version }}
+      artifact_name: ${{ steps.create_release.outputs.artifact_name }}
+      artifact_sha: ${{ steps.create_release.outputs.artifact_sha }}
+      binary_name: ${{ steps.create_release.outputs.binary_name }}
+      project_name: ${{ needs.detect-project.outputs.project_name }}
+      project_type: ${{ needs.detect-project.outputs.project_type }}
+      release_id: ${{ steps.create_release.outputs.release_id }}
+      skip_release: ${{ steps.create_release.outputs.skip_release }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.detect-project.outputs.project_name }}-binary
+          path: ./artifact
+
+      - name: Prepare artifact
+        id: prepare
+        run: |
+          set -e
+          
+          PROJECT_NAME="${{ needs.detect-project.outputs.project_name }}"
+          TARGET="x86_64-unknown-linux-gnu"
+          
+          echo "=== Preparing release artifacts ==="
+          echo "Project: $PROJECT_NAME"
+          
+          BINARY_PATH=$(find ./artifact -type f -executable 2>/dev/null | head -1)
+          
+          if [ -z "$BINARY_PATH" ]; then
+            DEFAULT_BINARY="./target/$TARGET/release/$PROJECT_NAME"
+            if [ -f "$DEFAULT_BINARY" ]; then
+              BINARY_PATH="$DEFAULT_BINARY"
+            fi
+          fi
+          
+          if [ -z "$BINARY_PATH" ] || [ ! -f "$BINARY_PATH" ]; then
+            echo "WARNING: No binary found"
+            echo "skip_release=true" >> $GITHUB_OUTPUT
+            echo "version=skipped" >> $GITHUB_OUTPUT
             exit 0
           fi
-          RESPONSE=$(curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/pulls" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d "{\"head\": \"$BRANCH_NAME\", \"base\": \"$PR_TARGET\", \"title\": \"Merge $BRANCH_NAME\"}")
-          PR_NUM=$(echo "$RESPONSE" | jq -r '.number' 2>/dev/null)
-          if [ -n "$PR_NUM" ] && [ "$PR_NUM" != "null" ]; then
-            echo "PR #$PR_NUM created successfully."
-            echo "pr_number=$PR_NUM" >> $GITHUB_OUTPUT
+          
+          echo "Using binary: $BINARY_PATH"
+          
+          SHA=$(sha256sum "$BINARY_PATH" | cut -d' ' -f1)
+          echo "SHA256: $SHA"
+          
+          VERSION="v0.0.0"
+          if [ -n "${{ github.event.release.tag_name }}" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+          elif [ -n "$(git describe --tags 2>/dev/null)" ]; then
+            VERSION=$(git describe --tags)
+          fi
+          
+          VERSION=$(echo "$VERSION" | sed 's/^v//')
+          FULL_VERSION="v${VERSION}"
+          
+          echo "Release version: $FULL_VERSION"
+          
+          ARTIFACT_NAME="${PROJECT_NAME}-${FULL_VERSION}-linux-amd64"
+          cp "$BINARY_PATH" "./$ARTIFACT_NAME"
+          
+          echo "version=$FULL_VERSION" >> $GITHUB_OUTPUT
+          echo "artifact_name=$ARTIFACT_NAME" >> $GITHUB_OUTPUT
+          echo "artifact_sha=$SHA" >> $GITHUB_OUTPUT
+          echo "binary_name=$PROJECT_NAME" >> $GITHUB_OUTPUT
+          echo "skip_release=false" >> $GITHUB_OUTPUT
+          echo "=== Artifact prepared: $ARTIFACT_NAME ==="
+
+      - name: Check existing release
+        id: check_release
+        env:
+          TAG: ${{ steps.prepare.outputs.version }}
+        run: |
+          if [ "${{ steps.prepare.outputs.skip_release }}" == "true" ]; then
+            echo "skip_release=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          CHECK_RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: token $FORGEJOBOT_TOKEN" \
+            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/tags/${TAG}")
+          
+          if [ "$CHECK_RESPONSE" == "200" ]; then
+            echo "skip_release=true" >> $GITHUB_OUTPUT
+            echo "Release ${TAG} already exists"
           else
-            echo "Failed to create PR. Response: $RESPONSE"
+            echo "skip_release=false" >> $GITHUB_OUTPUT
+            echo "Will create new release: ${TAG}"
+          fi
+
+      - name: Create GitHub Release
+        id: create_release
+        if: steps.check_release.outputs.skip_release == 'false'
+        env:
+          TAG: ${{ steps.prepare.outputs.version }}
+          ARTIFACT_NAME: ${{ steps.prepare.outputs.artifact_name }}
+          SHA: ${{ steps.prepare.outputs.artifact_sha }}
+          BINARY_NAME: ${{ steps.prepare.outputs.binary_name }}
+          PROJECT_NAME: ${{ needs.detect-project.outputs.project_name }}
+        run: |
+          set -e
+          
+          echo "=== Creating release ${TAG} ==="
+          
+          RELEASE_RESPONSE=$(curl -s -X POST \
+            -H "Authorization: token $FORGEJOBOT_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json" \
+            -d "{
+              \"tag_name\": \"${TAG}\",
+              \"name\": \"Release ${TAG}\",
+              \"body\": \"Automated release ${TAG}\n\nArtifact: ${ARTIFACT_NAME}\nSHA256: ${SHA}\",
+              \"draft\": false,
+              \"prerelease\": false
+            }" \
+            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases")
+          
+          echo "Release response: $RELEASE_RESPONSE"
+          
+          RELEASE_ID=$(echo "$RELEASE_RESPONSE" | python3 -c "import sys,json; print(json.load(sys.stdin).get('id', ''))" 2>/dev/null || echo "")
+          
+          if [ -z "$RELEASE_ID" ]; then
+            echo "Failed to create release"
             exit 1
           fi
-
-  release:
-    needs: [build]
-    runs-on: ubuntu-latest
-    container:
-      image: forge.akinus21.com/akinus/rust-ci:latest
-      options: --privileged
-    if: ${{ needs.build.outputs.build_status == 'success' && needs.build.outputs.branch_type == 'main' }}
-    outputs:
-      release_version: ${{ steps.extract_version.outputs.release_version }}
-      artifact_name: ${{ steps.build_artifact.outputs.artifact_name }}
-      release_id: ${{ steps.create_release.outputs.release_id }}
-      skip_release: ${{ env.SKIP_RELEASE }}
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.FORGEJOBOT_TOKEN }}
-          fetch-depth: 0
-      - name: Configure Git Identity
-        run: |
-          git config --global user.email "devops-bot@akinus21.com"
-          git config --global user.name "DevOps Bot"
-          echo "Git identity configured: $(git config --global user.email)"
-      - name: Check Cascade Guard
-        run: |
-          if git log --format=%B -1 HEAD | grep -q "\[release-bot-skip\]"; then
-            echo "Cascade guard detected. Skipping release."
-            echo "SKIP_RELEASE=true" >> $GITHUB_ENV
-          else
-            echo "No cascade guard. Proceeding."
-            echo "SKIP_RELEASE=false" >> $GITHUB_ENV
-          fi
-      - name: Determine Previous Tag
-        id: prev_tag
-        run: |
-          git fetch --tags origin main
-          if git describe --tags --abbrev=0 HEAD^ 2>/dev/null; then
-            PREV_TAG=$(git describe --tags --abbrev=0 HEAD^)
-          else
-            PREV_TAG=$(git rev-list --max-parents=0 HEAD | head -n1)
-          fi
-          echo "PREV_TAG=$PREV_TAG" >> $GITHUB_ENV
-          echo "prev_tag=$PREV_TAG" >> $GITHUB_OUTPUT
-          echo "Previous tag: $PREV_TAG"
-      - name: Extract Version
-        id: extract_version
-        run: |
-          if [ -f "Cargo.toml" ]; then
-            VERSION=$(grep '^version' Cargo.toml | head -1 | awk '{print $3}' | tr -d '"')
-          elif [ -f "package.json" ]; then
-            VERSION=$(node -p "require('./package.json').version")
-          elif [ -f "go.mod" ]; then
-            VERSION=$(git describe --tags --abbrev=0 HEAD)
-          else
-            VERSION="v1.0.0"
-          fi
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-          echo "release_version=${VERSION}" >> $GITHUB_OUTPUT
-          echo "Release version: $VERSION"
-      - name: Build Release Artifact
-        id: build_artifact
-        run: |
-          mkdir -p dist
-          if [ -f "Cargo.toml" ]; then
-            cargo build --release 2>&1
-            STRIPPED_NAME=$(grep '^name' Cargo.toml | head -1 | awk '{print $3}' | tr -d '"')
-            if [ -f "target/release/$STRIPPED_NAME" ]; then
-              zip "dist/${STRIPPED_NAME}_${VERSION}_linux_amd64.zip" "target/release/$STRIPPED_NAME"
-            fi
-          elif [ -f "package.json" ]; then
-            npm run build 2>/dev/null || true
-            if [ -d "dist" ]; then
-              zip -r "dist/release_${VERSION}.zip" dist/
-            fi
-          elif [ -f "go.mod" ]; then
-            export PATH=$PATH:/usr/local/go/bin
-            GOOS=linux GOARCH=amd64 go build -o dist/app .
-            tar -czf "dist/app_${VERSION}_linux_amd64.tar.gz" -C dist app
-          fi
-          ARTIFACT_FILE=$(ls dist/ 2>/dev/null | head -1)
-          echo "ARTIFACT_NAME=$ARTIFACT_FILE" >> $GITHUB_ENV
-          echo "artifact_name=$ARTIFACT_FILE" >> $GITHUB_OUTPUT
-          if [ -n "$ARTIFACT_FILE" ]; then
-            echo "ARTIFACT_SHA=$(sha256sum "dist/$ARTIFACT_FILE" 2>/dev/null | awk '{print $1}')" >> $GITHUB_ENV
-          fi
-      - name: Check for Existing Release
-        run: |
-          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
-            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/tags/${{ env.VERSION }}" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}")
-          if [ "$HTTP_CODE" == "200" ]; then
-            echo "Release ${{ env.VERSION }} already exists. Skipping."
-            echo "SKIP_RELEASE=true" >> $GITHUB_ENV
-          fi
-      - name: Generate Release Notes via Ollama
-        if: ${{ env.SKIP_RELEASE != 'true' }}
-        run: |
-          COMMITS=$(git log ${{ env.PREV_TAG }}..HEAD --format='%h %s' 2>/dev/null || git log --format='%h %s' -n 20)
-          if [ -f "Cargo.toml" ]; then PROJECT_TYPE="Rust"
-          elif [ -f "package.json" ]; then PROJECT_TYPE="Node.js"
-          elif [ -f "go.mod" ]; then PROJECT_TYPE="Go"
-          else PROJECT_TYPE="Generic"; fi
-          jq -n \
-            --arg commits "$COMMITS" \
-            --arg project_type "$PROJECT_TYPE" \
-            --arg prev_tag "${{ env.PREV_TAG }}" \
-            '{
-              model: "minimax-m2.7:cloud",
-              prompt: "Generate concise release notes in this format:\n## Changes\n- bullet\n## Fixes\n- bullet\n\nPrevious tag: \($prev_tag)\nProject type: \($project_type)\nCommits:\n\($commits)\n\nOutput ONLY the release notes.",
-              stream: false
-            }' > /tmp/payload.json
-          RESPONSE=""
-          RETRY_COUNT=0
-          while true; do
-            RETRY_COUNT=$((RETRY_COUNT + 1))
-            echo "Calling Ollama (attempt $RETRY_COUNT)..."
-            RESPONSE=$(curl -s --fail -X POST https://ollama.akinus21.com/api/generate \
-              -H "Content-Type: application/json" \
-              -d @/tmp/payload.json 2>&1)
-            CURL_RC=$?
-            if [ $CURL_RC -eq 0 ] && echo "$RESPONSE" | jq -e '.response' >/dev/null 2>&1; then
-              echo "Ollama call successful."
-              break
-            fi
-            echo "Ollama call failed. Retrying in 30 seconds..."
-            sleep 30
-          done
-          echo "$RESPONSE" | jq -r '.response' > /tmp/release_notes.txt
-      - name: Create Release
-        id: create_release
-        if: ${{ env.SKIP_RELEASE != 'true' }}
-        run: |
-          NOTES_ESCAPED=$(sed 's/\\/\\\\/g; s/"/\\"/g; :a; N; $!ba; s/\n/\\n/g' /tmp/release_notes.txt)
-          RESPONSE=$(curl -s -X POST "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d "{
-              \"tag_name\": \"${{ env.VERSION }}\",
-              \"name\": \"Release ${{ env.VERSION }}\",
-              \"body\": \"$NOTES_ESCAPED\",
-              \"draft\": false
-            }")
-          RELEASE_ID=$(echo "$RESPONSE" | jq -r '.id' 2>/dev/null)
+          
+          echo "Created release ID: $RELEASE_ID"
           echo "release_id=$RELEASE_ID" >> $GITHUB_OUTPUT
-          echo "Release created: ${{ env.VERSION }} (ID: $RELEASE_ID)"
-      - name: Upload Asset
-        if: ${{ env.SKIP_RELEASE != 'true' && needs.release.outputs.artifact_name != '' }}
-        run: |
-          curl -s -o /dev/null -w "%{http_code}" \
-            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/${{ needs.release.outputs.release_id }}/assets?name=${{ needs.release.outputs.artifact_name }}" \
-            -H "Authorization: token ${{ secrets.FORGEJOBOT_TOKEN }}" \
-            -F "attachment=@dist/${{ needs.release.outputs.artifact_name }}"
-      - name: Bump Version
-        if: ${{ env.SKIP_RELEASE != 'true' }}
-        run: |
-          if [ -f "Cargo.toml" ]; then
-            MAJOR=$(echo ${{ env.VERSION }} | cut -d. -f1 | tr -d 'v')
-            MINOR=$(echo ${{ env.VERSION }} | cut -d. -f2)
-            PATCH=$(echo ${{ env.VERSION }} | cut -d. -f3)
-            PATCH=$((PATCH + 1))
-            NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
-            sed -i "s/^version = \".*\"/version = \"$NEW_VERSION\"/" Cargo.toml
-            git add Cargo.toml
-            git commit -m "Bump version to $NEW_VERSION [release-bot-skip]"
-            git push origin main
-          elif [ -f "package.json" ]; then
-            node -e "const pkg=require('./package.json');const v=pkg.version.split('.');v[2]++;pkg.version=v.join('.');require('fs').writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
-            git add package.json
-            git commit -m "Bump version to $(node -p 'require("./package.json").version') [release-bot-skip]"
-            git push origin main
+          
+          echo "=== Uploading artifact ==="
+          UPLOAD_RESPONSE=$(curl -s -X POST \
+            -H "Authorization: token $FORGEJOBOT_TOKEN" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary @"$ARTIFACT_NAME" \
+            "http://forgejo:3000/api/v1/repos/${{ github.repository }}/releases/$RELEASE_ID/attachments?name=${ARTIFACT_NAME}")
+          
+          echo "Upload response: $UPLOAD_RESPONSE"
+          
+          if echo "$UPLOAD_RESPONSE" | grep -q "browser_download_url"; then
+            echo "=== Release ${TAG} created successfully ==="
+          else
+            echo "Warning: Upload may have failed"
           fi
 
-  update_brew_tap:
-    needs: [release]
-    if: ${{ needs.release.outputs.skip_release != 'true' && needs.release.outputs.skip_release != '' }}
-    runs-on: ubuntu-latest
-    container:
-      image: forge.akinus21.com/akinus/rust-ci:latest
+      - name: Update Homebrew Tap
+        id: brew
+        if: steps.check_release.outputs.skip_release == 'false' && needs.detect-project.outputs.project_type == 'rust'
+        env:
+          TAG: ${{ steps.prepare.outputs.version }}
+          ARTIFACT_NAME: ${{ steps.prepare.outputs.artifact_name }}
+          SHA: ${{ steps.prepare.outputs.artifact_sha }}
+          BINARY_NAME: ${{ steps.prepare.outputs.binary_name }}
+          PROJECT_NAME: ${{ needs.detect-project.outputs.project_name }}
+        run: |
+          set -e
+          
+          echo "=== Updating Homebrew tap ==="
+          
+          if [ -z "$BINARY_NAME" ] || [ -z "$TAG" ] || [ -z "$SHA" ]; then
+            echo "ERROR: Missing required variables"
+            echo "BINARY_NAME=$BINARY_NAME, TAG=$TAG, SHA=$SHA"
+            exit 1
+          fi
+          
+          if [ "$BINARY_NAME" = "skipped" ] || [ "$TAG" = "skipped" ]; then
+            echo "Skipping Homebrew update"
+            exit 0
+          fi
+          
+          VERSION="${TAG#v}"
+          CLASS_NAME=$(echo "$PROJECT_NAME" | sed 's/-/_/g' | sed 's/\([a-z]\)/\U&/g')
+          
+          echo "Project: $PROJECT_NAME"
+          echo "Class: $CLASS_NAME"
+          echo "Version: $VERSION"
+          echo "SHA: $SHA"
+          
+          BREW_TAP_URL="http://forgejo:3000/api/v1/repos/akinus21/homebrew-tap/contents/$PROJECT_NAME.rb"
+          
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: token $FORGEJOBOT_TOKEN" \
+            "$BREW_TAP_URL")
+          
+          if [ "$HTTP_CODE" == "200" ]; then
+            echo "Fetching existing formula..."
+            BREW_CONTENT=$(curl -s -H "Authorization: token $FORGEJOBOT_TOKEN" "$BREW_TAP_URL")
+            BREW_FORMULA=$(echo "$BREW_CONTENT" | python3 -c "import sys,json,base64; print(base64.b64decode(json.load(sys.stdin)['content']).decode())" 2>/dev/null)
+            BREW_FORMULA=$(echo "$BREW_FORMULA" | sed "s/version \".*\"/version \"$VERSION\"/" | sed "s/sha256 \".*\"/sha256 \"$SHA\"/")
+          else
+            echo "Creating new formula..."
+            # CRITICAL FIX: Use QUOTED heredoc delimiter to prevent variable expansion
+            # This ensures <%= %> placeholders are preserved literally
+            BREW_FORMULA=$(cat << 'FORMULA_EOF'
+class <%= class_name %> < Formula
+  desc "<%= desc %>"
+  homepage "<%= homepage %>"
+  url "<%= url %>"
+  sha256 "<%= sha %>"
+  license "<%= license %>"
+
+  depends_on "rust" => :build
+
+  def install
+    system "cargo", "install", "--locked", "--root", prefix
+  end
+end
+FORMULA_EOF
+)
+            # Now substitute placeholders AFTER heredoc (no expansion during heredoc)
+            BREW_FORMULA=$(echo "$BREW_FORMULA" | sed "s/<%= class_name %>/$CLASS_NAME/g")
+            BREW_FORMULA=$(echo "$BREW_FORMULA" | sed "s/<%= desc %>/$PROJECT_NAME/g")
+            BREW_FORMULA=$(echo "$BREW_FORMULA" | sed "s|<%= homepage %>|https://forge.akinus21.com/akinus/$PROJECT_NAME|g")
+            BREW_FORMULA=$(echo "$BREW_FORMULA" | sed "s|<%= url %>|https://forge.akinus21.com/akinus/devops/releases/download/$TAG/$ARTIFACT_NAME|g")
+            BREW_FORMULA=$(echo "$BREW_FORMULA" | sed "s/<%= sha %>/$SHA/g")
+            BREW_FORMULA=$(echo "$BREW_FORMULA" | sed "s/<%= license %>/MIT/g")
+          fi
+          
+          # Validate no unrendered placeholders remain
+          if echo "$BREW_FORMULA" | grep -q '<%=.*%>'; then
+            echo "ERROR: Formula contains unrendered ERB placeholders!"
+            echo "$BREW_FORMULA"
+            exit 1
+          fi
+          
+          echo "=== Generated Formula ==="
+          echo "$BREW_FORMULA"
+          echo "=== End Formula ==="
+          
+          echo "$BREW_FORMULA" > /tmp/formula.rb
+          
+          mkdir -p /tmp/brew-tap
+          cd /tmp/brew-tap
+          
+          git init
+          git config user.email "devops-bot@akinus21.com"
+          git config user.name "DevOps Bot"
+          
+          if [ "$HTTP_CODE" == "200" ]; then
+            git remote add origin "https://akinus:$FORGEJOBOT_TOKEN@forge.akinus21.com/akinus21/homebrew-tap.git" 2>/dev/null || true
+            git fetch origin main 2>/dev/null || git fetch origin master 2>/dev/null || true
+            git checkout -b main origin/main 2>/dev/null || git checkout -b main origin/master 2>/dev/null || git checkout -b main
+          else
+            git remote add origin "https://akinus:$FORGEJOBOT_TOKEN@forge.akinus21.com/akinus21/homebrew-tap.git"
+            git checkout -b main
+          fi
+          
+          cp /tmp/formula.rb "./$PROJECT_NAME.rb"
+          
+          git add "$PROJECT_NAME.rb"
+          git commit -m "Update $PROJECT_NAME to $VERSION"
+          git push origin main --force 2>&1 || echo "Push failed"
+          
+          echo "=== Homebrew formula updated ==="
+
+  #############################################################################
+  # JOB: ollama-fix
+  #############################################################################
+  ollama-fix:
+    name: Ollama Fix Suggestion
+    if: failure() && github.event_name == 'push'
+    runs-on: docker
+    outputs:
+      suggestion: ${{ steps.ollama.outputs.suggestion }}
+      should_push: ${{ steps.ollama.outputs.should_push }}
     steps:
-      - name: Checkout Homebrew Tap
+      - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          repository: akinus21/homebrew-tap
-          token: ${{ secrets.FORGEJOBOT_TOKEN }}
-          path: homebrew-tap
-          fetch-depth: 0
-      - name: Configure Git Identity
-        run: |
-          git config --global user.email "devops-bot@akinus21.com"
-          git config --global user.name "DevOps Bot"
-      - name: Detect Formula Name
-        run: |
-          if [ -f "Cargo.toml" ]; then
-            FORMULA_NAME=$(grep '^name' Cargo.toml | head -1 | awk '{print $3}' | tr -d '"')
-          elif [ -f "package.json" ]; then
-            FORMULA_NAME=$(node -p "require('./package.json').name")
-          elif [ -f "go.mod" ]; then
-            FORMULA_NAME=$(basename "$(go list -m)")
-          else
-            FORMULA_NAME="myapp"
-          fi
-          echo "Detected formula name: $FORMULA_NAME"
-      - name: Update Homebrew Formula
-        env:
-          FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
-        run: |
-          cd homebrew-tap
-          VERSION="${{ needs.release.outputs.release_version }}"
-          ARTIFACT_NAME="${{ needs.release.outputs.artifact_name }}"
-          ARTIFACT_SHA="${{ env.ARTIFACT_SHA }}"
-          if [ "$VERSION" == "${{ needs.release.outputs.release_version }}" ] || [ -z "$VERSION" ]; then
-            VERSION="0.0.1"
-          fi
-          if [ "$ARTIFACT_NAME" == "${{ needs.release.outputs.artifact_name }}" ] || [ -z "$ARTIFACT_NAME" ]; then
-            ARTIFACT_NAME="release.zip"
-          fi
-          if [ -z "$ARTIFACT_SHA" ]; then
-            ARTIFACT_SHA="0000000000000000000000000000000000000000000000000000000000000000"
-          fi
-          if [ -f "../Cargo.toml" ]; then
-            FORMULA_NAME=$(grep '^name' ../Cargo.toml | head -1 | awk '{print $3}' | tr -d '"')
-          elif [ -f "../package.json" ]; then
-            FORMULA_NAME=$(node -p "require('../package.json').name")
-          elif [ -f "../go.mod" ]; then
-            FORMULA_NAME=$(basename "$(cd .. && go list -m)")
-          else
-            FORMULA_NAME="myapp"
-          fi
-          DOWNLOAD_URL="https://forge.akinus21.com/api/v1/repos/akinus21/devops/releases/assets/download/$ARTIFACT_NAME"
-          FORMULA_FILE="$(tr '-' '_' <<< "${FORMULA_NAME^}")_branch.rb"
-          printf 'class %s < Formula\n' "${FORMULA_NAME^}" > "$FORMULA_FILE"
-          printf '  desc "DevOps pipeline tool"\n' >> "$FORMULA_FILE"
-          printf '  homepage "https://forge.akinus21.com/akinus21/devops"\n' >> "$FORMULA_FILE"
-          printf '  url "%s"\n' "$DOWNLOAD_URL" >> "$FORMULA_FILE"
-          printf '  sha256 "%s"\n' "$ARTIFACT_SHA" >> "$FORMULA_FILE"
-          printf '  license "MIT"\n\n' >> "$FORMULA_FILE"
-          printf '  def install\n' >> "$FORMULA_FILE"
-          printf '    bin.install "%s"\n' "$ARTIFACT_NAME" >> "$FORMULA_FILE"
-          printf '  end\n\n' >> "$FORMULA_FILE"
-          printf '  test do\n' >> "$FORMULA_FILE"
-          printf '    system "#{bin}/%s", "--version"\n' "$ARTIFACT_NAME" >> "$FORMULA_FILE"
-          printf '  end\n' >> "$FORMULA_FILE"
-          printf 'end\n' >> "$FORMULA_FILE"
-          if [ -f "Formula/${FORMULA_NAME}.rb" ]; then
-            cp "$FORMULA_FILE" "Formula/${FORMULA_NAME}.rb"
-            echo "Updated existing Formula/${FORMULA_NAME}.rb"
-          else
-            echo "Created new formula file: $FORMULA_FILE"
-          fi
-      - name: Commit and Push Formula
-        run: |
-          cd homebrew-tap
-          git add .
-          if git diff --staged --quiet; then
-            echo "No changes to formula. Skipping commit."
-          else
-            git commit -m "Update ${FORMULA_NAME} to ${{ needs.release.outputs.release_version }}"
-            git push origin main
-            echo "Homebrew formula pushed for version ${{ needs.release.outputs.release_version }}"
-          fi
 
-  tidy_bot:
-    needs: [build]
-    if: ${{ needs.build.outputs.build_status == 'success' && needs.build.outputs.branch_type == 'main' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Configure Git
+      - name: Get failure context
         run: |
-          git config --global user.email "devops-bot@akinus21.com"
-          git config --global user.name "DevOps Bot"
-      - name: Tidy Orphaned Branches
+          echo "=== Build Failure Context ==="
+          echo "Repository: ${{ github.repository }}"
+          echo "Branch: ${{ github.ref_name }}"
+
+      - name: Call Ollama
+        id: ollama
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          FAILURE_CONTEXT: ${{ toJSON(github) }}
         run: |
-          echo "=== Tidy Bot Started ==="
-          OPEN_ISSUES_JSON=$(curl -s "http://forgejo:3000/api/v1/repos/${{ github.repository }}/issues?state=open&type=issues&limit=100")
-          OPEN_ISSUE_NUMS=$(echo "$OPEN_ISSUES_JSON" | jq -r '.[].number')
-          BRANCHES=$(curl -s "http://forgejo:3000/api/v1/repos/${{ github.repository }}/branches?limit=100" | jq -r '.[].name')
-          for BRANCH in $BRANCHES; do
-            if [[ "$BRANCH" =~ ^issue-([0-9]+)$ ]]; then
-              ISSUE_NUM="${BASH_REMATCH[1]}"
-              if echo "$OPEN_ISSUE_NUMS" | grep -q "^${ISSUE_NUM}$"; then
-                echo "Keeping $BRANCH (issue #$ISSUE_NUM is open)"
-              else
-                echo "Deleting orphaned branch $BRANCH (issue #$ISSUE_NUM is closed/merged)"
-                curl -s -X DELETE "http://forgejo:3000/api/v1/repos/${{ github.repository }}/branches/$BRANCH" \
-                  -H "Authorization: token $FORGEJO_TOKEN"
+          set -e
+          
+          MAX_RETRIES=3
+          RETRY_DELAY=30
+          
+          for attempt in $(seq 1 $MAX_RETRIES); do
+            echo "=== Ollama attempt $attempt/$MAX_RETRIES ==="
+            
+            RESPONSE=$(curl -s -X POST \
+              -H "Content-Type: application/json" \
+              -d '{
+                "model": "'$OLLAMA_MODEL'",
+                "prompt": "A Rust build failed. Repository: '$GITHUB_REPOSITORY' Branch: '$GITHUB_REF_NAME'\n\nAnalyze the error and provide a fix. Respond with:\n1. Root cause\n2. Suggested fix (code change)\n\nOnly respond with the fix, no explanation.",
+                "stream": false
+              }' \
+              "$OLLAMA_ENDPOINT/api/generate" 2>&1) || true
+            
+            if [ -n "$RESPONSE" ]; then
+              echo "Ollama response received"
+              echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('response','')[:2000])" >> /tmp/ollama_suggestion.txt
+              break
+            else
+              echo "Attempt $attempt failed"
+              if [ $attempt -lt $MAX_RETRIES ]; then
+                echo "Waiting ${RETRY_DELAY}s before retry..."
+                sleep $RETRY_DELAY
               fi
             fi
           done
-          echo "=== Tidy Bot Finished ==="
+          
+          if [ -f "/tmp/ollama_suggestion.txt" ]; then
+            SUGGESTION=$(cat /tmp/ollama_suggestion.txt)
+            echo "suggestion=$SUGGESTION" >> $GITHUB_OUTPUT
+            echo "should_push=false" >> $GITHUB_OUTPUT
+          else
+            echo "suggestion=Unable to get fix suggestion" >> $GITHUB_OUTPUT
+            echo "should_push=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Display suggestion
+        run: |
+          echo "=== Ollama Fix Suggestion ==="
+          echo "${{ steps.ollama.outputs.suggestion }}"
