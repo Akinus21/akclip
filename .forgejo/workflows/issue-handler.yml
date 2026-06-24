@@ -119,12 +119,9 @@ jobs:
 
       - name: Apply fixes from Ollama
         run: |
-          cat > /tmp/apply_fix.py << 'PYEOF'
-import json, re, os
-
-with open("/tmp/ollama_in.json") as f:
-    data = json.load(f)
-
+          python3 - << 'PYEOF'
+import json, re, os, sys
+data = json.load(open("/tmp/ollama_in.json"))
 response_text = data.get("response", "")
 match = re.search(r"\{.*\}", response_text, re.DOTALL)
 if match:
@@ -137,8 +134,6 @@ if match:
                 f.write(c.get("content", ""))
             print(f"Created: {fp}")
 PYEOF
-          echo '${{ needs.call-ollama.outputs.ollama_response }}' > /tmp/ollama_in.json
-          python3 /tmp/apply_fix.py
 
       - name: Commit and push
         run: |
