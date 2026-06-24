@@ -53,7 +53,7 @@ jobs:
             
             RESPONSE=$(curl -s -X POST "$OLLAMA_BASE_URL" \
               -H "Content-Type: application/json" \
-              -d "{\"model\": \"$OLLAMA_MODEL\", \"prompt\": \"You are a DevOps assistant. Analyze this issue and determine action needed.\n\nIssue: ${{ github.event.issue.title }}\nBody: ${{ github.event.issue.body }}\n\nRespond with JSON only: {\\\"action\\\": \\\"skip|comment|fix\\\", \\\"branch_name\\\": \\\"issue-N\\\", \\\"reason\\\": \\\"\\\"}\", \"stream\": false}" 2>&1)
+              -d "{\"model\": \"$OLLAMA_MODEL\", \"prompt\": \"You are a DevOps assistant. Analyze this issue and determine action needed.\\n\\nIssue: ${{ github.event.issue.title }}\\nBody: ${{ github.event.issue.body }}\\n\\nRespond with JSON only: {\\\"action\\\": \\\"skip|comment|fix\\\", \\\"branch_name\\\": \\\"issue-N\\\", \\\"reason\\\": \\\"\\\"}\", \"stream\": false}" 2>&1)
             
             if echo "$RESPONSE" | grep -q '"response"'; then
               break
@@ -121,7 +121,7 @@ print(match.group(1) if match else 'issue-${{ github.event.issue.number }}')
             
             RESPONSE=$(curl -s -X POST "$OLLAMA_BASE_URL" \
               -H "Content-Type: application/json" \
-              -d "{\"model\": \"$OLLAMA_MODEL\", \"prompt\": \"Analyze this issue and provide a fix as JSON:\n\nIssue: ${{ github.event.issue.title }}\nBody: ${{ github.event.issue.body }}\n\nProvide JSON: {\\\"analysis\\\": \\\"\\\", \\\"files_to_modify\\\": [], \\\"changes\\\": [{\\\"file\\\": \\\"\\\", \\\"operation\\\": \\\"create|modify\\\", \\\"content\\\": \\\"\\\"}]}\", \"stream\": false}" 2>&1)
+              -d "{\"model\": \"$OLLAMA_MODEL\", \"prompt\": \"Analyze this issue and provide a fix as JSON:\\n\\nIssue: ${{ github.event.issue.title }}\\nBody: ${{ github.event.issue.body }}\\n\\nProvide JSON: {\\\"analysis\\\": \\\"\\\", \\\"files_to_modify\\\": [], \\\"changes\\\": [{\\\"file\\\": \\\"\\\", \\\"operation\\\": \\\"create|modify\\\", \\\"content\\\": \\\"\\\"}]}\", \"stream\": false}" 2>&1)
             
             if echo "$RESPONSE" | grep -q '"response"'; then
               break
@@ -156,16 +156,15 @@ print(match.group(1) if match else 'issue-${{ github.event.issue.number }}')
 
       - name: Apply fixes from Ollama
         run: |
-          python3 << 'PYTHON_EOF'
-import json, re, os
+          cat > /tmp/apply_fix.py << 'PYEOF'
+import json, re, os, sys
 
-ollama_response = """${{ needs.call-ollama.outputs.ollama_response }}"""
+ollama_response = sys.argv[1] if len(sys.argv) > 1 else ""
 
 try:
     data = json.loads(ollama_response)
     response_text = data.get('response', '')
     
-    # Extract JSON from response
     json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
     if json_match:
         fix_data = json.loads(json_match.group())
@@ -191,7 +190,8 @@ except Exception as e:
     print(f"Error processing response: {e}")
     import traceback
     traceback.print_exc()
-PYTHON_EOF
+PYEOF
+          python3 /tmp/apply_fix.py '${{ needs.call-ollama.outputs.ollama_response }}'
 
       - name: Commit and push
         run: |
@@ -212,7 +212,7 @@ PYTHON_EOF
           PR_RESULT=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
             -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" \
             -H "Content-Type: application/json" \
-            -d "{\"title\": \"Fix: ${{ github.event.issue.title }}\", \"body\": \"Fixes issue #${{ github.event.issue.number }}\n\n${{ env.SKIP_MARKER }}\", \"head\": \"${{ needs.call-ollama.outputs.branch_name }}\", \"base\": \"main\"}")
+            -d "{\"title\": \"Fix: ${{ github.event.issue.title }}\", \"body\": \"Fixes issue #${{ github.event.issue.number }}\\n\\n${{ env.SKIP_MARKER }}\", \"head\": \"${{ needs.call-ollama.outputs.branch_name }}\", \"base\": \"main\"}")
           
           PR_URL=$(echo "$PR_RESULT" | python3 -c "import sys, json; print(json.load(sys.stdin).get('html_url', 'https://github.com/${{ github.repository }}/pulls'))" 2>/dev/null || echo "https://github.com/${{ github.repository }}/pulls")
           echo "pr_url=$PR_URL" >> $GITHUB_OUTPUT
@@ -220,8 +220,7 @@ PYTHON_EOF
 
       - name: Add progress comment
         run: |
-          MSG="{\"body\": \"I have analyzed this issue and created a fix. Please review the PR.\"}"
-          python3 -c "import json; json.dump($MSG, open('/tmp/comment.json', 'w'))"
+          python3 -c 'import json; json.dump({"body": "I have analyzed this issue and created a fix. Please review the PR."}, open("/tmp/comment.json", "w"))'
           curl -s -X POST "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
             -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" \
             -H "Content-Type: application/json" \
