@@ -1,0 +1,63 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - '**'
+
+env:
+  SKIP_MARKER: "[release-bot-skip]"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      branch: ${{ steps.meta.outputs.branch }}
+      skip_release: ${{ steps.meta.outputs.skip_release }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Gather Metadata
+        id: meta
+        run: |
+          echo "commit=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+          echo "branch=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+
+          if git log -1 --format=%B | grep -Fq "${SKIP_MARKER}"; then
+            echo "skip_release=true" >> $GITHUB_OUTPUT
+          else
+            echo "skip_release=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build
+        run: |
+          cargo build --release 2>&1 | tee build.log
+
+      - name: Test
+        run: |
+          cargo test --release 2>&1 | tee -a build.log
+
+      - name: Upload Build Log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
