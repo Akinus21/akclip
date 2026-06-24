@@ -119,21 +119,8 @@ jobs:
 
       - name: Apply fixes from Ollama
         run: |
-          python3 - << 'PYEOF'
-import json, re, os, sys
-data = json.load(open("/tmp/ollama_in.json"))
-response_text = data.get("response", "")
-match = re.search(r"\{.*\}", response_text, re.DOTALL)
-if match:
-    fix = json.loads(match.group())
-    for c in fix.get("changes", []):
-        fp = c.get("file", "")
-        if fp and c.get("operation") in ("create", "modify"):
-            os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
-            with open(fp, "w") as f:
-                f.write(c.get("content", ""))
-            print(f"Created: {fp}")
-PYEOF
+          echo "aW1wb3J0IGpzb24sIHJlLCBvcyAKZGF0YSA9IGpzb24ubG9hZChvcGVuKCIvdG1wL29sbGFtYV9pbi5qc29uIikpIApyc3BvbnNlX3RleHQgPSBkYXRhLmdldCgicmVzcG9uc2UiLCAiIikgCk1BVENIIHJlLnNlYXJjaChyLiJ7Lip9IiwgcnNwb25zZV90ZXh0LCByLkRPVEFMTCkgaWYgTUFUQ0g6CiAgICBmaXggPSBqc29uLmxvYWRzKE1BVENILmdyb3VwKCkpCiAgICBmb3IgYyBpbiBmaXguZ2V0KCJjaGFuZ2VzIiwgW10pOgogICAgICAgIGZwID0gYy5nZXQoImZpbGUiLCAiIikKICAgICAgICBpZiBmciBhbmQgYy5nZXQoIm9wZXJhdGlvbiIpIGluICgiY3JlYXRlIiwgIm1vZGlmeSIpOgogICAgICAgICAgICBvcy5tYWtlZGlycyhvcy5kaXJuYW1lKGZwKSBvciAiLiIsIGV4aXN0X29rPVRydWUpCiAgICAgICAgICAgIHdpdGggb3BlbihmcCwgInciKSBhcyBmOgogICAgICAgICAgICAgICAgZi53cml0ZSgjLmdldCgiY29udGVudCIsICIiKSkKICAgICAgICAgICAgICBwcmludChmIkNyZWF0ZWQ6IHtmcH0iKQ==" | base64 -d > /tmp/apply_fix.py
+          python3 /tmp/apply_fix.py
 
       - name: Commit and push
         run: |
