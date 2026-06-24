@@ -89,20 +89,20 @@ jobs:
       - name: Apply Ollama fixes
         run: |
           SCRIPT=$(cat << 'PYEOF'
-import json, re, os
-data = json.load(open("/tmp/ollama_in.json"))
-response_text = data.get("response", "")
-match = re.search(r"\{.*\}", response_text, re.DOTALL)
-if match:
-    fix = json.loads(match.group())
-    for c in fix.get("changes", []):
-        fp = c.get("file", "")
-        if fp and c.get("operation") in ("create", "modify"):
-            os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
-            with open(fp, "w") as f:
-                f.write(c.get("content", ""))
-            print(f"Applied: {fp}")
-PYEOF
+          import json, re, os
+          data = json.load(open("/tmp/ollama_in.json"))
+          response_text = data.get("response", "")
+          match = re.search(r"\{.*\}", response_text, re.DOTALL)
+          if match:
+              fix = json.loads(match.group())
+              for c in fix.get("changes", []):
+                  fp = c.get("file", "")
+                  if fp and c.get("operation") in ("create", "modify"):
+                      os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
+                      with open(fp, "w") as f:
+                          f.write(c.get("content", ""))
+                      print(f"Applied: {fp}")
+          PYEOF
           )
           python3 -c "$SCRIPT"
 
