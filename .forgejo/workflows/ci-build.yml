@@ -424,21 +424,21 @@ jobs:
             # CRITICAL FIX: Use QUOTED heredoc delimiter to prevent variable expansion
             # This ensures <%= %> placeholders are preserved literally
             BREW_FORMULA=$(cat << 'FORMULA_EOF'
-class <%= class_name %> < Formula
-  desc "<%= desc %>"
-  homepage "<%= homepage %>"
-  url "<%= url %>"
-  sha256 "<%= sha %>"
-  license "<%= license %>"
+            class <%= class_name %> < Formula
+            desc "<%= desc %>"
+            homepage "<%= homepage %>"
+            url "<%= url %>"
+            sha256 "<%= sha %>"
+            license "<%= license %>"
 
-  depends_on "rust" => :build
+            depends_on "rust" => :build
 
-  def install
-    system "cargo", "install", "--locked", "--root", prefix
-  end
-end
-FORMULA_EOF
-)
+            def install
+              system "cargo", "install", "--locked", "--root", prefix
+            end
+            end
+            FORMULA_EOF
+            )
             # Now substitute placeholders AFTER heredoc (no expansion during heredoc)
             BREW_FORMULA=$(echo "$BREW_FORMULA" | sed "s/<%= class_name %>/$CLASS_NAME/g")
             BREW_FORMULA=$(echo "$BREW_FORMULA" | sed "s/<%= desc %>/$PROJECT_NAME/g")
