@@ -123,8 +123,8 @@ PY >> $GITHUB_OUTPUT
         run: |
           set -euo pipefail
 
-          ISSUE_TITLE=$(python3 -c "import json; print(json.dumps('${{ github.event.issue.title }}'))")
-          ISSUE_BODY=$(python3 -c "import json,sys; print(json.dumps(sys.stdin.read()))" <<< "${{ github.event.issue.body }}")
+          ISSUE_TITLE=$(jq -Rn --arg v "${{ github.event.issue.title }}" '$v')
+          ISSUE_BODY=$(jq -Rn --arg v "${{ github.event.issue.body }}" '$v')
 
           for i in $(seq 1 5); do
             echo "Ollama attempt $i"
