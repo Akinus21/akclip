@@ -103,7 +103,7 @@ jobs:
             echo "Including README.md..."
             README_CONTENT=$(cat README.md)
             CONTEXT="${CONTEXT}Project README (Purpose, Usage, Installation):
-=== README.md ===\n${README_CONTENT}\n===\n\n"
+          === README.md ===\n${README_CONTENT}\n===\n\n"
           fi
           
           if [ -f "Cargo.toml" ]; then
@@ -137,27 +137,27 @@ jobs:
           CONTEXT=$(cat /tmp/ollama_context.txt)
           
           PROMPT="Issue #${ISSUE_NUM}: ${ISSUE_TITLE}
-Labels: ${LABELS}
+          Labels: ${LABELS}
 
-This is a ${BRANCH_KIND} branch. PR target: devops
+          This is a ${BRANCH_KIND} branch. PR target: devops
 
-Codebase:
-${CONTEXT}
+          Codebase:
+          ${CONTEXT}
 
-Based on the issue above and the README which explains the project purpose/usage/installation:
-1. Analyze what changes are needed
-2. Implement the fix by creating or modifying files
-3. Use EXACTLY this format for each file change:
-
-FILE_PATH: <relative/path/to/file>
-CONTENT:
-<complete file content>
-END
-
-If no files need to be changed, respond with:
-NO_CHANGES_NEEDED
-
-Important: For new files include COMPLETE content. For existing files provide FULL updated content."
+          Based on the issue above and the README which explains the project purpose/usage/installation:
+          1. Analyze what changes are needed
+          2. Implement the fix by creating or modifying files
+          3. Use EXACTLY this format for each file change:
+          
+          FILE_PATH: <relative/path/to/file>
+          CONTENT:
+          <complete file content>
+          END
+          
+          If no files need to be changed, respond with:
+          NO_CHANGES_NEEDED
+        
+          Important: For new files include COMPLETE content. For existing files provide FULL updated content."
           
           echo "Prompt length: ${#PROMPT} bytes"
           
@@ -204,25 +204,25 @@ Important: For new files include COMPLETE content. For existing files provide FU
           fi
           
           python3 -c "
-import re
-with open('/tmp/ollama_response.txt', 'r') as f:
-    content = f.read()
-pattern = r'FILE_PATH:\s*(.+?)\nCONTENT:\n(.*?)\nEND'
-matches = re.findall(pattern, content, re.DOTALL)
-files_created = 0
-for path, file_content in matches:
-    path = path.strip()
-    if path:
-        try:
-            with open(path, 'w') as f:
-                f.write(file_content)
-            print(f'Created: {path}', flush=True)
-            files_created += 1
-        except Exception as e:
-            print(f'Error: {e}', flush=True)
-print(f'FILES_CREATED={files_created}')
-"
-          
+          import re
+          with open('/tmp/ollama_response.txt', 'r') as f:
+              content = f.read()
+          pattern = r'FILE_PATH:\s*(.+?)\nCONTENT:\n(.*?)\nEND'
+          matches = re.findall(pattern, content, re.DOTALL)
+          files_created = 0
+          for path, file_content in matches:
+              path = path.strip()
+              if path:
+                  try:
+                      with open(path, 'w') as f:
+                          f.write(file_content)
+                      print(f'Created: {path}', flush=True)
+                      files_created += 1
+                  except Exception as e:
+                      print(f'Error: {e}', flush=True)
+          print(f'FILES_CREATED={files_created}')
+          "
+                    
           FILES_FIXED=$(grep "FILES_CREATED=" /dev/stdout 2>/dev/null | tail -1 | cut -d= -f2 || echo "0")
           echo "Files created: $FILES_FIXED"
           echo "changes_applied=$FILES_FIXED" >> $GITHUB_OUTPUT
