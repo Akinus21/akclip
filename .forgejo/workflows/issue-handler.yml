@@ -26,22 +26,18 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
-      # =========================
-      # SAFE ISSUE EXTRACTION
-      # =========================
-      - name: Prepare issue context
+      - name: Set issue context (SAFE)
         id: ctx
+        shell: bash
         run: |
           set -euo pipefail
 
           echo "title=${{ github.event.issue.title }}" >> $GITHUB_OUTPUT
+
           echo "body<<EOF" >> $GITHUB_OUTPUT
           echo "${{ github.event.issue.body }}" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
 
-      # =========================
-      # OLLAMA TRIAGE
-      # =========================
       - name: Analyze issue with Ollama
         id: analyze
         shell: bash
@@ -49,147 +45,123 @@ jobs:
           set -euo pipefail
 
           ISSUE_NUM="${{ github.event.issue.number }}"
-          ISSUE_TITLE="${{ steps.ctx.outputs.title }}"
-          ISSUE_BODY="${{ steps.ctx.outputs.body }}"
+          TITLE="${{ steps.ctx.outputs.title }}"
+          BODY="${{ steps.ctx.outputs.body }}"
 
-          for attempt in $(seq 1 5); do
-            echo "Attempt $attempt"
+          PAYLOAD=$(jq -n \
+            --arg model "$OLLAMA_MODEL" \
+            --arg prompt "Analyze issue #$ISSUE_NUM\nTitle: $TITLE\nBody: $BODY\nReturn ONLY JSON: {\"action\":\"skip|comment|fix\",\"branch_name\":\"issue-$ISSUE_NUM\"}" \
+            '{model:$model,prompt:$prompt,stream:false}')
 
-            RESPONSE=$(curl -s -X POST "$OLLAMA_BASE_URL" \
-              -H "Content-Type: application/json" \
-              -d "{
-                \"model\": \"$OLLAMA_MODEL\",
-                \"prompt\": \"Analyze issue:\\n#${ISSUE_NUM}\\nTitle: ${ISSUE_TITLE}\\nBody: ${ISSUE_BODY}\\n\\nReturn ONLY JSON:\\n{\\\"action\\\":\\\"skip|comment|fix\\\",\\\"branch_name\\\":\\\"issue-${ISSUE_NUM}\\\"}\",
-                \"stream\": false
-              }")
+          RESPONSE=$(curl -s -X POST "$OLLAMA_BASE_URL" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
 
-            echo "$RESPONSE" > /tmp/analyze.json
-
-            if echo "$RESPONSE" | grep -q '"response"'; then
-              break
-            fi
-
-            sleep $((RANDOM % 10 + 20))
-          done
+          echo "$RESPONSE" > /tmp/analyze.json
 
           python3 - << 'PY' >> $GITHUB_OUTPUT
 import json
 
 try:
-    raw = json.load(open("/tmp/analyze.json")).get("response","{}")
+    data = json.load(open("/tmp/analyze.json"))
+    raw = data.get("response", "{}")
     obj = json.loads(raw)
 except:
     obj = {}
 
-print(f"action={obj.get('action','skip')}")
-print(f"branch_name={obj.get('branch_name','issue-unknown')}")
+print("action=" + obj.get("action","skip"))
+print("branch_name=" + obj.get("branch_name","issue-unknown"))
 PY
 
-  # =========================
-  # COMMENT JOB
-  # =========================
   comment:
     needs: triage
     runs-on: ubuntu-latest
     if: needs.triage.outputs.action == 'comment'
 
     steps:
-      - name: Add comment
+      - name: Comment
+        shell: bash
         run: |
           set -euo pipefail
 
-          echo '{"body":"Thanks for reporting this issue. We will investigate."}' > /tmp/comment.json
+          jq -n '{body:"Thanks for reporting this issue. We will review it."}' > /tmp/c.json
 
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
             -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" \
             -H "Content-Type: application/json" \
-            -d @/tmp/comment.json
+            -d @/tmp/c.json
 
-  # =========================
-  # FIX BRANCH JOB
-  # =========================
   create-fix-branch:
     needs: triage
     runs-on: ubuntu-latest
     if: needs.triage.outputs.action == 'fix'
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
-      - name: Create fix branch
+      - name: Create branch
+        shell: bash
         run: |
           set -euo pipefail
 
           BRANCH="${{ needs.triage.outputs.branch_name }}"
 
-          git fetch origin devops
-          git checkout -b "$BRANCH" origin/devops
+          git fetch origin devops || true
+          git checkout -b "$BRANCH" origin/devops || git checkout -b "$BRANCH"
 
-      # =========================
-      # OLLAMA FIX GENERATION
-      # =========================
-      - name: Get Ollama fix
+      - name: Call Ollama fix
+        shell: bash
         run: |
           set -euo pipefail
 
-          RESPONSE=$(curl -s -X POST "$OLLAMA_BASE_URL" \
+          TITLE="${{ github.event.issue.title }}"
+          BODY="${{ github.event.issue.body }}"
+
+          PAYLOAD=$(jq -n \
+            --arg model "$OLLAMA_MODEL" \
+            --arg prompt "Fix issue:\n$TITLE\n$BODY\nReturn JSON: {\"changes\":[]}" \
+            '{model:$model,prompt:$prompt,stream:false}')
+
+          curl -s -X POST "$OLLAMA_BASE_URL" \
             -H "Content-Type: application/json" \
-            -d "{
-              \"model\": \"$OLLAMA_MODEL\",
-              \"prompt\": \"Create a fix for this issue:\\n${{ github.event.issue.title }}\\n${{ github.event.issue.body }}\\nReturn JSON: {\\\"changes\\\":[]}\",
-              \"stream\": false
-            }")
+            -d "$PAYLOAD" > /tmp/ollama.json
 
-          echo "$RESPONSE" > /tmp/ollama.json
-
-      # =========================
-      # APPLY FIXES (SAFE PARSE)
-      # =========================
       - name: Apply fixes
+        shell: python3
         run: |
-          python3 << 'PY'
-import json, re, os
+          import json, re, os
 
-try:
-    data = json.load(open("/tmp/ollama.json"))
-    raw = data.get("response","{}")
+          data = json.load(open("/tmp/ollama.json"))
+          raw = data.get("response", "{}")
 
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not match:
-        exit(0)
+          match = re.search(r"\{.*\}", raw, re.DOTALL)
+          if not match:
+              exit(0)
 
-    fix = json.loads(match.group())
+          fix = json.loads(match.group())
 
-    for c in fix.get("changes", []):
-        fp = c.get("file")
-        op = c.get("operation")
+          for c in fix.get("changes", []):
+              fp = c.get("file")
+              op = c.get("operation")
 
-        if not fp:
-            continue
+              if not fp:
+                  continue
 
-        if op == "delete" and os.path.exists(fp):
-            os.remove(fp)
+              if op == "delete" and os.path.exists(fp):
+                  os.remove(fp)
 
-        elif op in ("create", "modify"):
-            os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
-            with open(fp, "w") as f:
-                f.write(c.get("content",""))
+              elif op in ("create", "modify"):
+                  os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
+                  with open(fp, "w") as f:
+                      f.write(c.get("content",""))
 
-        print("Applied:", fp)
-
-except Exception as e:
-    print("Error:", e)
-PY
-
-      # =========================
-      # COMMIT + PUSH
-      # =========================
       - name: Commit and push
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -199,16 +171,15 @@ PY
           git add -A
 
           if ! git diff --staged --quiet; then
-            git commit -m "Fix issue: ${{ github.event.issue.title }} $SKIP_MARKER"
-            git push -u origin "${{ needs.triage.outputs.branch_name }}"
+            git commit -m "Fix issue ${{ github.event.issue.number }} $SKIP_MARKER"
+            git push origin "${{ needs.triage.outputs.branch_name }}"
           fi
 
-      # =========================
-      # COMMENT UPDATE
-      # =========================
-      - name: Add progress comment
+      - name: Comment progress
+        shell: bash
         run: |
-          echo "{\"body\":\"Fix branch created: ${{ needs.triage.outputs.branch_name }}\"}" > /tmp/c.json
+          jq -n --arg b "${{ needs.triage.outputs.branch_name }}" \
+            '{body:"Fix branch created: " + $b}' > /tmp/c.json
 
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
