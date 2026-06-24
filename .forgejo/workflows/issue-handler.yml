@@ -26,6 +26,22 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
+      # =========================
+      # SAFE ISSUE EXTRACTION
+      # =========================
+      - name: Prepare issue context
+        id: ctx
+        run: |
+          set -euo pipefail
+
+          echo "title=${{ github.event.issue.title }}" >> $GITHUB_OUTPUT
+          echo "body<<EOF" >> $GITHUB_OUTPUT
+          echo "${{ github.event.issue.body }}" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      # =========================
+      # OLLAMA TRIAGE
+      # =========================
       - name: Analyze issue with Ollama
         id: analyze
         shell: bash
@@ -33,9 +49,8 @@ jobs:
           set -euo pipefail
 
           ISSUE_NUM="${{ github.event.issue.number }}"
-
-          ISSUE_TITLE=$(python3 -c "import json; print(json.dumps('${{ github.event.issue.title }}'))")
-          ISSUE_BODY=$(python3 -c "import json,sys; print(json.dumps(sys.stdin.read()))" <<< "${{ github.event.issue.body }}")
+          ISSUE_TITLE="${{ steps.ctx.outputs.title }}"
+          ISSUE_BODY="${{ steps.ctx.outputs.body }}"
 
           for attempt in $(seq 1 5); do
             echo "Attempt $attempt"
@@ -44,38 +59,35 @@ jobs:
               -H "Content-Type: application/json" \
               -d "{
                 \"model\": \"$OLLAMA_MODEL\",
-                \"prompt\": \"Analyze issue:\\n#$ISSUE_NUM\\nTitle: $ISSUE_TITLE\\nBody: $ISSUE_BODY\\n\\nReturn ONLY JSON:\\n{\\\"action\\\":\\\"skip|comment|fix\\\",\\\"branch_name\\\":\\\"issue-$ISSUE_NUM\\\"}\",
+                \"prompt\": \"Analyze issue:\\n#${ISSUE_NUM}\\nTitle: ${ISSUE_TITLE}\\nBody: ${ISSUE_BODY}\\n\\nReturn ONLY JSON:\\n{\\\"action\\\":\\\"skip|comment|fix\\\",\\\"branch_name\\\":\\\"issue-${ISSUE_NUM}\\\"}\",
                 \"stream\": false
               }")
 
+            echo "$RESPONSE" > /tmp/analyze.json
+
             if echo "$RESPONSE" | grep -q '"response"'; then
-              echo "$RESPONSE" > /tmp/analyze.json
               break
             fi
 
             sleep $((RANDOM % 10 + 20))
           done
 
-          if [ ! -f /tmp/analyze.json ]; then
-            echo "action=skip" >> $GITHUB_OUTPUT
-            echo "branch_name=issue-$ISSUE_NUM" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          python3 - << 'PY'
-import json, re
-
-raw = json.load(open("/tmp/analyze.json")).get("response","{}")
+          python3 - << 'PY' >> $GITHUB_OUTPUT
+import json
 
 try:
+    raw = json.load(open("/tmp/analyze.json")).get("response","{}")
     obj = json.loads(raw)
 except:
     obj = {}
 
 print(f"action={obj.get('action','skip')}")
 print(f"branch_name={obj.get('branch_name','issue-unknown')}")
-PY >> $GITHUB_OUTPUT
+PY
 
+  # =========================
+  # COMMENT JOB
+  # =========================
   comment:
     needs: triage
     runs-on: ubuntu-latest
@@ -86,7 +98,7 @@ PY >> $GITHUB_OUTPUT
         run: |
           set -euo pipefail
 
-          echo '{"body":"Thanks for the report. We will review it."}' > /tmp/comment.json
+          echo '{"body":"Thanks for reporting this issue. We will investigate."}' > /tmp/comment.json
 
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
@@ -94,20 +106,22 @@ PY >> $GITHUB_OUTPUT
             -H "Content-Type: application/json" \
             -d @/tmp/comment.json
 
+  # =========================
+  # FIX BRANCH JOB
+  # =========================
   create-fix-branch:
     needs: triage
     runs-on: ubuntu-latest
     if: needs.triage.outputs.action == 'fix'
 
     steps:
-      - name: Checkout devops base
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
-      - name: Create branch
-        shell: bash
+      - name: Create fix branch
         run: |
           set -euo pipefail
 
@@ -116,71 +130,66 @@ PY >> $GITHUB_OUTPUT
           git fetch origin devops
           git checkout -b "$BRANCH" origin/devops
 
-          echo "branch=$BRANCH" >> $GITHUB_ENV
-
+      # =========================
+      # OLLAMA FIX GENERATION
+      # =========================
       - name: Get Ollama fix
-        shell: bash
         run: |
           set -euo pipefail
 
-          ISSUE_TITLE=$(jq -Rn --arg v "${{ github.event.issue.title }}" '$v')
-          ISSUE_BODY=$(jq -Rn --arg v "${{ github.event.issue.body }}" '$v')
+          RESPONSE=$(curl -s -X POST "$OLLAMA_BASE_URL" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"model\": \"$OLLAMA_MODEL\",
+              \"prompt\": \"Create a fix for this issue:\\n${{ github.event.issue.title }}\\n${{ github.event.issue.body }}\\nReturn JSON: {\\\"changes\\\":[]}\",
+              \"stream\": false
+            }")
 
-          for i in $(seq 1 5); do
-            echo "Ollama attempt $i"
+          echo "$RESPONSE" > /tmp/ollama.json
 
-            curl -s -X POST "$OLLAMA_BASE_URL" \
-              -H "Content-Type: application/json" \
-              -d "{
-                \"model\": \"$OLLAMA_MODEL\",
-                \"prompt\": \"Fix issue:\\nTitle: $ISSUE_TITLE\\nBody: $ISSUE_BODY\\nReturn JSON: {\\\"changes\\\":[]}\",
-                \"stream\": false
-              }" > /tmp/ollama.json
-
-            if grep -q '"response"' /tmp/ollama.json; then
-              break
-            fi
-
-            sleep $((RANDOM % 10 + 20))
-          done
-
+      # =========================
+      # APPLY FIXES (SAFE PARSE)
+      # =========================
       - name: Apply fixes
-        shell: python3
         run: |
-          import json, re, os
+          python3 << 'PY'
+import json, re, os
 
-          try:
-              data = json.load(open("/tmp/ollama.json"))
-              raw = data.get("response", "{}")
+try:
+    data = json.load(open("/tmp/ollama.json"))
+    raw = data.get("response","{}")
 
-              match = re.search(r"\{.*\}", raw, re.DOTALL)
-              if not match:
-                  exit(0)
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if not match:
+        exit(0)
 
-              fix = json.loads(match.group())
+    fix = json.loads(match.group())
 
-              for c in fix.get("changes", []):
-                  fp = c.get("file")
-                  op = c.get("operation")
+    for c in fix.get("changes", []):
+        fp = c.get("file")
+        op = c.get("operation")
 
-                  if not fp:
-                      continue
+        if not fp:
+            continue
 
-                  if op == "delete" and os.path.exists(fp):
-                      os.remove(fp)
+        if op == "delete" and os.path.exists(fp):
+            os.remove(fp)
 
-                  elif op in ("create", "modify"):
-                      os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
-                      with open(fp, "w") as f:
-                          f.write(c.get("content", ""))
+        elif op in ("create", "modify"):
+            os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
+            with open(fp, "w") as f:
+                f.write(c.get("content",""))
 
-                  print("Applied:", fp)
+        print("Applied:", fp)
 
-          except Exception as e:
-              print("Error:", e)
+except Exception as e:
+    print("Error:", e)
+PY
 
-      - name: Commit & push
-        shell: bash
+      # =========================
+      # COMMIT + PUSH
+      # =========================
+      - name: Commit and push
         run: |
           set -euo pipefail
 
@@ -194,7 +203,10 @@ PY >> $GITHUB_OUTPUT
             git push -u origin "${{ needs.triage.outputs.branch_name }}"
           fi
 
-      - name: Comment progress
+      # =========================
+      # COMMENT UPDATE
+      # =========================
+      - name: Add progress comment
         run: |
           echo "{\"body\":\"Fix branch created: ${{ needs.triage.outputs.branch_name }}\"}" > /tmp/c.json
 
