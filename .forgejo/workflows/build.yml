@@ -311,26 +311,32 @@ jobs:
         id: upload
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          RELEASE_VERSION: "v${{ steps.tag.outputs.version }}"
         run: |
-          VERSION="v${{ steps.tag.outputs.version }}"
+          # Build JSON payload using step env vars so Python can access them
+          python3 - << 'PYEOF'
+          import json, os
+          notes   = open("/tmp/release_notes.txt").read().strip()
+          version = os.environ["RELEASE_VERSION"]
+          marker  = os.environ.get("SKIP_MARKER", "[release-bot-skip]")
+          payload = {"tag_name": version, "name": f"Release {version}", "body": notes + f"\n{marker}"}
+          open("/tmp/release_payload.json", "w").write(json.dumps(payload))
+          print(f"Payload written for {version}")
+          PYEOF
 
           RELEASE=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "$(python3 -c "
-          import json, sys
-          notes = sys.stdin.read()
-          print(json.dumps({
-              'tag_name': '$VERSION',
-              'name':     'Release $VERSION',
-              'body':     notes + '\n${{ env.SKIP_MARKER }}',
-          }))
-          " <<< "${{ steps.notes.outputs.notes }}")")
+            -d @/tmp/release_payload.json)
+
+          echo "Release API response: $RELEASE"
 
           RELEASE_ID=$(echo "$RELEASE" | \
             python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))" 2>/dev/null)
+          echo "Release ID: $RELEASE_ID"
 
           ASSET=$(find target/release dist -maxdepth 1 -type f -executable 2>/dev/null | head -1 || true)
+          echo "Asset: $ASSET"
           ASSET_NAME=$(basename "${ASSET:-binary}")
 
           if [ -n "$RELEASE_ID" ] && [ -n "$ASSET" ]; then
@@ -339,9 +345,11 @@ jobs:
               -H "Authorization: token $FORGEJO_TOKEN" \
               -H "Content-Type: application/octet-stream" \
               --data-binary "@$ASSET"
+          else
+            echo "WARNING: skipping asset upload — RELEASE_ID=$RELEASE_ID ASSET=$ASSET"
           fi
 
-          echo "asset_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$VERSION/$ASSET_NAME" \
+          echo "asset_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_VERSION/$ASSET_NAME" \
             >> $GITHUB_OUTPUT
 
       - name: Bump version
