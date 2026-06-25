@@ -1,204 +1,486 @@
-name: Rust CI Build
+name: CI Build
 
 on:
   push:
-    branches:
-      - '**'
+    branches: ['**']
   pull_request:
     branches:
       - main
 
 env:
-  CARGO_REGISTRY: https://github.com/akinus21/crates-read-only
   SKIP_MARKER: "[release-bot-skip]"
   OLLAMA_BASE_URL: https://ollama.akinus21.com/api/generate
   OLLAMA_MODEL: minimax-m2.7:cloud
+  BOT_NAME: devops-bot
+  BOT_EMAIL: devops-bot@akinus21.com
 
 jobs:
+  # ============================================================
+  # build: detect language, build+test, AI-fix on failure
+  # NOTE: do NOT use job.status as an output — it is always
+  #       "success" at evaluation time. Use needs.build.result
+  #       in downstream jobs instead.
+  # ============================================================
   build:
     runs-on: ubuntu-latest
     outputs:
-      build_status: ${{ job.status }}
-      branch_name: ${{ steps.prepare.outputs.branch_name }}
-      branch_type: ${{ steps.prepare.outputs.branch_type }}
+      branch_name:  ${{ steps.prepare.outputs.branch_name }}
+      branch_type:  ${{ steps.prepare.outputs.branch_type }}
       skip_release: ${{ steps.prepare.outputs.skip_release }}
-      should_release: ${{ steps.prepare.outputs.should_release }}
+      language:     ${{ steps.detect.outputs.language }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Prepare context
-        id: prepare
-        run: |
-          BRANCH_NAME="${GITHUB_REF#refs/heads/}"
-          echo "branch_name=$BRANCH_NAME" >> $GITHUB_OUTPUT
-
-          if [[ "$BRANCH_NAME" == issue-* ]]; then
-            echo "branch_type=issue" >> $GITHUB_OUTPUT
-          elif [[ "$BRANCH_NAME" == "devops" ]]; then
-            echo "branch_type=devops" >> $GITHUB_OUTPUT
-          elif [[ "$BRANCH_NAME" == "main" ]]; then
-            echo "branch_type=main" >> $GITHUB_OUTPUT
-          else
-            echo "branch_type=other" >> $GITHUB_OUTPUT
-          fi
-
-          if git log -1 --format=%B | grep -q "${{ env.SKIP_MARKER }}"; then
-            echo "skip_release=true" >> $GITHUB_OUTPUT
-          else
-            echo "skip_release=false" >> $GITHUB_OUTPUT
-          fi
-
-          if [[ "$BRANCH_NAME" == "main" ]]; then
-            echo "should_release=true" >> $GITHUB_OUTPUT
-          else
-            echo "should_release=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Detect language
-        id: detect
-        run: |
-          if [ -f Cargo.toml ]; then
-            echo "language=rust" >> $GITHUB_OUTPUT
-          else
-            echo "language=unknown" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Setup Rust
-        if: steps.detect.outputs.language == 'rust'
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust Build
-        if: steps.detect.outputs.language == 'rust'
-        run: |
-          cargo build --release 2>&1 | tee /tmp/build.log || true
-          echo "Build exit: ${PIPESTATUS[0]}"
-
-      - name: Rust Test
-        if: steps.detect.outputs.language == 'rust'
-        run: |
-          cargo test --release 2>&1 | tee /tmp/test.log || true
-
-      - name: Check build status
-        id: status
-        if: steps.detect.outputs.language == 'rust'
-        run: |
-          if grep -q "test result:.*FAILED\|error:\[E" /tmp/build.log /tmp/test.log 2>/dev/null; then
-            echo "status=failed" >> $GITHUB_OUTPUT
-          else
-            echo "status=success" >> $GITHUB_OUTPUT
-          fi
-
-      # =========================
-      # AI FIX
-      # =========================
-      - name: Checkout repository (AI fix)
-        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
-      - name: Get failure context
-        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
+      - name: Prepare context
+        id: prepare
         run: |
-          cat /tmp/build.log /tmp/test.log > /tmp/failure.log 2>/dev/null || echo "Build failed" > /tmp/failure.log
+          BRANCH="${GITHUB_REF#refs/heads/}"
+          echo "branch_name=$BRANCH" >> $GITHUB_OUTPUT
 
-      - name: Analyze with Ollama
-        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
-        id: ollama
+          if   [[ "$BRANCH" == issue-* ]]; then echo "branch_type=issue"  >> $GITHUB_OUTPUT
+          elif [[ "$BRANCH" == "devops"  ]]; then echo "branch_type=devops" >> $GITHUB_OUTPUT
+          elif [[ "$BRANCH" == "main"    ]]; then echo "branch_type=main"   >> $GITHUB_OUTPUT
+          else                                    echo "branch_type=other"  >> $GITHUB_OUTPUT
+          fi
+
+          if git log -1 --format=%B | grep -qF "${{ env.SKIP_MARKER }}"; then
+            echo "skip_release=true"  >> $GITHUB_OUTPUT
+          else
+            echo "skip_release=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Detect language
+        id: detect
         run: |
-          FAILURE_CONTEXT=$(cat /tmp/failure.log)
-          MAX_RETRIES=5
+          if   [ -f Cargo.toml ];                         then echo "language=rust"   >> $GITHUB_OUTPUT
+          elif [ -f go.mod ];                             then echo "language=go"     >> $GITHUB_OUTPUT
+          elif [ -f package.json ];                       then echo "language=node"   >> $GITHUB_OUTPUT
+          elif [ -f pyproject.toml ] || [ -f setup.py ]; then echo "language=python" >> $GITHUB_OUTPUT
+          else                                                 echo "language=other"  >> $GITHUB_OUTPUT
+          fi
 
-          for i in $(seq 1 $MAX_RETRIES); do
-            echo "Ollama fix attempt $i/$MAX_RETRIES"
+      - name: Setup Rust
+        if: steps.detect.outputs.language == 'rust'
+        uses: dtolnay/rust-toolchain@stable
 
-            RESPONSE=$(curl -s -X POST "$OLLAMA_BASE_URL" \
-              -H "Content-Type: application/json" \
-              -d "{\"model\": \"$OLLAMA_MODEL\", \"prompt\": \"Build failed. Fix this:\n$FAILURE_CONTEXT\n\nReturn JSON: {\\\"changes\\\": []}\", \"stream\": false}")
+      # set -o pipefail ensures cargo failures propagate through tee.
+      # The step failing is what triggers the AI-fix below.
+      - name: Build + Test
+        run: |
+          set -o pipefail
+          case "${{ steps.detect.outputs.language }}" in
+            rust)
+              cargo build --release 2>&1 | tee /tmp/build.log
+              cargo test  --release 2>&1 | tee -a /tmp/build.log
+              ;;
+            go)
+              go build ./... 2>&1 | tee /tmp/build.log
+              go test  ./... 2>&1 | tee -a /tmp/build.log
+              ;;
+            node)
+              npm ci   2>&1 | tee /tmp/build.log
+              npm test 2>&1 | tee -a /tmp/build.log
+              ;;
+            python)
+              pip install -e . -q 2>&1 | tee /tmp/build.log
+              python -m pytest   2>&1 | tee -a /tmp/build.log
+              ;;
+            *)
+              echo "No build configured for language: ${{ steps.detect.outputs.language }}"
+              ;;
+          esac
+
+      - name: AI-fix on failure
+        if: failure()
+        run: |
+          LOG=$(tail -n 100 /tmp/build.log 2>/dev/null | head -c 3000 || echo "No build log.")
+
+          for i in $(seq 1 5); do
+            echo "Ollama attempt $i/5"
+            PAYLOAD=$(python3 -c "
+          import json, sys
+          log = sys.stdin.read()
+          print(json.dumps({
+              'model': '${{ env.OLLAMA_MODEL }}',
+              'stream': False,
+              'prompt': 'Fix this build failure. Reply ONLY with JSON: {\"changes\": [{\"file\": \"path\", \"operation\": \"create|modify|delete\", \"content\": \"...\"}]}\n\nLog:\n' + log,
+          }))
+          " <<< "$LOG")
+
+            RESPONSE=$(curl -s -X POST "${{ env.OLLAMA_BASE_URL }}" \
+              -H "Content-Type: application/json" -d "$PAYLOAD")
 
             if echo "$RESPONSE" | grep -q '"response"'; then
               echo "$RESPONSE" > /tmp/ollama_fix.json
               break
             fi
-
             sleep 30
           done
 
-      - name: Apply Ollama fixes
-        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
-        run: |
-          RESPONSE=$(cat /tmp/ollama_fix.json | jq -r '.response // ""')
-          echo "$RESPONSE" | grep -o '{[^}]*}' > /tmp/json_part.txt || true
-          JSON_STR=$(cat /tmp/json_part.txt)
+          python3 << 'PYEOF'
+          import json, re, os, sys
+          try:
+              data = json.load(open("/tmp/ollama_fix.json"))
+              text = data.get("response", "")
+              m = re.search(r"\{.*\}", text, re.DOTALL)
+              if not m:
+                  print("No JSON found in Ollama response."); sys.exit(0)
+              fix = json.loads(m.group())
+              for c in fix.get("changes", []):
+                  fp = c.get("file", "").strip()
+                  op = c.get("operation", "")
+                  if not fp:
+                      continue
+                  if op in ("create", "modify"):
+                      os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
+                      open(fp, "w").write(c.get("content", ""))
+                      print(f"Applied {op}: {fp}")
+                  elif op == "delete" and os.path.exists(fp):
+                      os.remove(fp)
+                      print(f"Deleted: {fp}")
+          except Exception as e:
+              print(f"AI-fix error: {e}", file=sys.stderr)
+          PYEOF
 
-          if [ -n "$JSON_STR" ]; then
-            FILE=$(echo "$JSON_STR" | grep -o '"file"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
-            OP=$(echo "$JSON_STR" | grep -o '"operation"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
-            CONTENT=$(echo "$JSON_STR" | grep -o '"content"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
-
-            if [ -n "$FILE" ] && [ -n "$OP" ]; then
-              if [ "$OP" = "delete" ]; then
-                [ -f "$FILE" ] && rm "$FILE" && echo "Deleted: $FILE"
-              elif [ "$OP" = "create" ] || [ "$OP" = "modify" ]; then
-                mkdir -p "$(dirname "$FILE")"
-                printf '%s' "$CONTENT" > "$FILE" && echo "Applied: $FILE"
-              fi
-            fi
-          fi
-
-      - name: Commit and push fix
-        if: steps.status.outputs.status == 'failed' && steps.prepare.outputs.branch_type == 'issue'
-        run: |
-          git config user.name "devops-bot"
-          git config user.email "devops-bot@akinus21.com"
-
+          git config user.name  "${{ env.BOT_NAME }}"
+          git config user.email "${{ env.BOT_EMAIL }}"
           git add -A
           if ! git diff --staged --quiet; then
-            git commit -m "Auto-fix from Ollama ${{ env.SKIP_MARKER }}"
+            git commit -m "fix: AI-suggested build fix ${{ env.SKIP_MARKER }}"
             git push
           fi
 
-      - name: Create PR issue-* to devops
-        if: success() && steps.prepare.outputs.branch_type == 'issue'
+  # ============================================================
+  # create-pr: open PR to next branch layer (idempotent)
+  # issue-* → devops, devops → main
+  # ============================================================
+  create-pr:
+    needs: build
+    runs-on: ubuntu-latest
+    if: |
+      needs.build.result == 'success' &&
+      (needs.build.outputs.branch_type == 'issue' || needs.build.outputs.branch_type == 'devops')
+    steps:
+      - name: Resolve target branch
+        id: target
         run: |
-          curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
-            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d "{\"title\": \"Fix from issue branch\", \"head\": \"${{ steps.prepare.outputs.branch_name }}\", \"base\": \"devops\"}"
+          if [ "${{ needs.build.outputs.branch_type }}" = "devops" ]; then
+            echo "base=main"   >> $GITHUB_OUTPUT
+          else
+            echo "base=devops" >> $GITHUB_OUTPUT
+          fi
 
-      - name: Create PR devops to main
-        if: success() && steps.prepare.outputs.branch_type == 'devops'
+      - name: Open PR (idempotent)
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
         run: |
-          curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
-            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d "{\"title\": \"devops → main\", \"head\": \"devops\", \"base\": \"main\"}"
+          HEAD="${{ needs.build.outputs.branch_name }}"
+          BASE="${{ steps.target.outputs.base }}"
 
+          EXISTING=$(curl -s \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$HEAD&base=$BASE" \
+            -H "Authorization: token $FORGEJO_TOKEN")
+          COUNT=$(echo "$EXISTING" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+
+          if [ "$COUNT" -gt 0 ]; then
+            echo "PR already open for $HEAD → $BASE — skipping."; exit 0
+          fi
+
+          curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$(python3 -c "
+          import json
+          print(json.dumps({
+              'title': '$HEAD → $BASE',
+              'head':  '$HEAD',
+              'base':  '$BASE',
+              'body':  'Automated PR from CI pipeline.',
+          }))
+          ")"
+
+  # ============================================================
+  # release: prev tag → Ollama notes → artifact → Forgejo release → version bump
+  # ============================================================
   release:
     needs: build
     runs-on: ubuntu-latest
     if: |
-      needs.build.outputs.should_release == 'true' &&
-      needs.build.outputs.build_status == 'success' &&
+      needs.build.result == 'success' &&
+      needs.build.outputs.branch_type == 'main' &&
       needs.build.outputs.skip_release != 'true'
+    outputs:
+      version:   ${{ steps.tag.outputs.version }}
+      asset_url: ${{ steps.upload.outputs.asset_url }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
 
       - name: Setup Rust
+        if: needs.build.outputs.language == 'rust'
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build
-        run: cargo build --release
-
-      - name: Tag release
+      - name: Build release artifact
         run: |
-          VERSION="v$(git rev-parse --short HEAD)"
-          git tag "$VERSION"
-          git push origin "$VERSION"
+          case "${{ needs.build.outputs.language }}" in
+            rust)   cargo build --release ;;
+            go)     mkdir -p dist && go build -o dist/ ./... ;;
+            node)   npm ci && npm run build ;;
+            python) pip install build -q && python -m build ;;
+          esac
+
+      - name: Compute version
+        id: tag
+        run: echo "version=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
+
+      - name: Generate release notes via Ollama
+        id: notes
+        run: |
+          PREV=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          if [ -n "$PREV" ]; then
+            LOG=$(git log "${PREV}..HEAD" --oneline | head -30)
+          else
+            LOG=$(git log --oneline | head -30)
+          fi
+
+          PAYLOAD=$(python3 -c "
+          import json, sys
+          log = sys.stdin.read()
+          print(json.dumps({
+              'model': '${{ env.OLLAMA_MODEL }}',
+              'stream': False,
+              'prompt': 'Write concise Markdown release notes (3-5 bullets) from these commits:\n' + log,
+          }))
+          " <<< "$LOG")
+
+          NOTES=$(curl -s -X POST "${{ env.OLLAMA_BASE_URL }}" \
+            -H "Content-Type: application/json" -d "$PAYLOAD" | \
+            python3 -c "import sys,json; print(json.load(sys.stdin).get('response','No notes.'))" \
+            2>/dev/null || echo "No notes.")
+
+          {
+            echo "notes<<RELEASENOTES"
+            echo "$NOTES"
+            echo "RELEASENOTES"
+          } >> $GITHUB_OUTPUT
+
+      - name: Create Forgejo release + upload artifact
+        id: upload
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          VERSION="v${{ steps.tag.outputs.version }}"
+
+          RELEASE=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$(python3 -c "
+          import json, sys
+          notes = sys.stdin.read()
+          print(json.dumps({
+              'tag_name': '$VERSION',
+              'name':     'Release $VERSION',
+              'body':     notes + '\n${{ env.SKIP_MARKER }}',
+          }))
+          " <<< "${{ steps.notes.outputs.notes }}")")
+
+          RELEASE_ID=$(echo "$RELEASE" | \
+            python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))" 2>/dev/null)
+
+          ASSET=$(find target/release dist -maxdepth 1 -type f -executable 2>/dev/null | head -1 || true)
+          ASSET_NAME=$(basename "${ASSET:-binary}")
+
+          if [ -n "$RELEASE_ID" ] && [ -n "$ASSET" ]; then
+            curl -s -X POST \
+              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$ASSET_NAME" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$ASSET"
+          fi
+
+          echo "asset_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$VERSION/$ASSET_NAME" \
+            >> $GITHUB_OUTPUT
+
+      - name: Bump version
+        run: |
+          git config user.name  "${{ env.BOT_NAME }}"
+          git config user.email "${{ env.BOT_EMAIL }}"
+
+          if [ -f Cargo.toml ]; then
+            CUR=$(grep -m1 '^version' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+            IFS=. read -r MA MI PA <<< "$CUR"
+            NEW="$MA.$MI.$((PA+1))"
+            sed -i "0,/^version = \"$CUR\"/s//version = \"$NEW\"/" Cargo.toml
+            git add Cargo.toml
+          fi
+
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: bump version ${{ env.SKIP_MARKER }}"
+            git push
+          fi
+
+  # ============================================================
+  # update_brew_tap: fetch asset → sha256 → formula → push
+  # Gated by BREW_TAP_ENABLED repo variable.
+  # ============================================================
+  update_brew_tap:
+    needs: release
+    runs-on: ubuntu-latest
+    if: needs.release.result == 'success' && vars.BREW_TAP_ENABLED == 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Fetch asset and compute SHA256
+        id: asset
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          curl -sL "${{ needs.release.outputs.asset_url }}" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -o /tmp/release_asset
+          echo "sha256=$(sha256sum /tmp/release_asset | awk '{print $1}')" >> $GITHUB_OUTPUT
+
+      - name: Write and push Homebrew formula
+        run: |
+          REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
+          CLASS_NAME=$(python3 -c "
+          name = '$REPO_NAME'
+          print(''.join(p.capitalize() for p in name.replace('-','_').split('_')))
+          ")
+          mkdir -p Formula
+          cat > "Formula/${REPO_NAME}.rb" << FORMULA
+          class ${CLASS_NAME} < Formula
+            desc "Auto-generated formula for ${REPO_NAME}"
+            homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            url "${{ needs.release.outputs.asset_url }}"
+            version "${{ needs.release.outputs.version }}"
+            sha256 "${{ steps.asset.outputs.sha256 }}"
+
+            def install
+              bin.install "${REPO_NAME}"
+            end
+          end
+          FORMULA
+
+          git config user.name  "${{ env.BOT_NAME }}"
+          git config user.email "${{ env.BOT_EMAIL }}"
+          git add Formula/
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update homebrew formula v${{ needs.release.outputs.version }} ${{ env.SKIP_MARKER }}"
+            git push
+          fi
+
+  # ============================================================
+  # tidy_bot: delete orphaned issue branches, toggle stale labels
+  # ============================================================
+  tidy_bot:
+    needs: release
+    runs-on: ubuntu-latest
+    if: needs.release.result == 'success'
+    steps:
+      - name: Delete orphaned issue branches
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 << 'PYEOF'
+          import os, json, urllib.request, urllib.error
+
+          TOKEN  = os.environ['FORGEJO_TOKEN']
+          REPO   = os.environ['REPO']
+          SERVER = os.environ.get('GITHUB_SERVER_URL', 'http://forgejo:3000')
+
+          def get(path):
+              req = urllib.request.Request(
+                  f"{SERVER}/api/v1/{path}",
+                  headers={"Authorization": f"token {TOKEN}"})
+              with urllib.request.urlopen(req) as r:
+                  return json.load(r)
+
+          def delete(path):
+              req = urllib.request.Request(
+                  f"{SERVER}/api/v1/{path}",
+                  headers={"Authorization": f"token {TOKEN}"},
+                  method="DELETE")
+              try:
+                  urllib.request.urlopen(req); return True
+              except: return False
+
+          branches = [b['name'] for b in get(f"repos/{REPO}/branches?limit=50")
+                      if b['name'].startswith('issue-')]
+
+          for branch in branches:
+              open_prs = get(f"repos/{REPO}/pulls?state=open&head={branch}")
+              if len(open_prs) == 0:
+                  ok = delete(f"repos/{REPO}/branches/{branch}")
+                  print(f"{'Deleted' if ok else 'Failed to delete'}: {branch}")
+              else:
+                  print(f"Skipping {branch} — has open PR")
+          PYEOF
+
+      - name: Toggle stale labels on open issues
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 << 'PYEOF'
+          import os, json, urllib.request, urllib.error
+          from datetime import datetime, timezone, timedelta
+
+          TOKEN      = os.environ['FORGEJO_TOKEN']
+          REPO       = os.environ['REPO']
+          SERVER     = os.environ.get('GITHUB_SERVER_URL', 'http://forgejo:3000')
+          STALE_DAYS = 30
+          TRACK      = {'bug', 'enhancement'}
+          cutoff     = datetime.now(timezone.utc) - timedelta(days=STALE_DAYS)
+
+          def api(method, path, body=None):
+              data = json.dumps(body).encode() if body else None
+              req  = urllib.request.Request(
+                  f"{SERVER}/api/v1/{path}", data=data, method=method,
+                  headers={"Authorization": f"token {TOKEN}", "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      return json.loads(r.read() or b'{}')
+              except urllib.error.HTTPError as e:
+                  print(f"HTTP {e.code}: {method} {path}"); return {}
+
+          def get_or_create_label(name, color="#cccccc"):
+              for l in (api("GET", f"repos/{REPO}/labels") or []):
+                  if l['name'] == name: return l['id']
+              return (api("POST", f"repos/{REPO}/labels", {"name": name, "color": color}) or {}).get('id')
+
+          stale_id = None
+          issues   = api("GET", f"repos/{REPO}/issues?state=open&type=issues&limit=50") or []
+
+          for issue in issues:
+              labels  = {l['name']: l['id'] for l in issue.get('labels', [])}
+              updated = datetime.fromisoformat(issue['updated_at'].replace('Z', '+00:00'))
+              number  = issue['number']
+
+              if not (set(labels) & TRACK):
+                  continue
+
+              if updated < cutoff and 'stale' not in labels:
+                  if stale_id is None:
+                      stale_id = get_or_create_label('stale')
+                  if stale_id:
+                      api("POST", f"repos/{REPO}/issues/{number}/labels", {"labels": [stale_id]})
+                      print(f"Marked #{number} stale")
+              elif updated >= cutoff and 'stale' in labels:
+                  api("DELETE", f"repos/{REPO}/issues/{number}/labels/{labels['stale']}")
+                  print(f"Removed stale from #{number}")
+          PYEOF
