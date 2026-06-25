@@ -3,9 +3,15 @@ name: CI Build
 on:
   push:
     branches: ['**']
+    paths-ignore:
+      - '.forgejo/workflows/**'
   pull_request:
     branches:
       - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   SKIP_MARKER: "[release-bot-skip]"
@@ -353,6 +359,7 @@ jobs:
             >> $GITHUB_OUTPUT
 
       - name: Bump version
+        continue-on-error: true
         run: |
           git config user.name  "${{ env.BOT_NAME }}"
           git config user.email "${{ env.BOT_EMAIL }}"
