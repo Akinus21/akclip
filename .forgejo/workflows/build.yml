@@ -247,30 +247,64 @@ jobs:
         run: |
           PREV=$(git describe --tags --abbrev=0 2>/dev/null || true)
           if [ -n "$PREV" ]; then
-            LOG=$(git log "${PREV}..HEAD" --oneline | head -30)
+            git log "${PREV}..HEAD" --oneline | head -30 > /tmp/commits.txt
           else
-            LOG=$(git log --oneline | head -30)
+            git log --oneline | head -30 > /tmp/commits.txt
           fi
+          echo "=== Commits ===" && cat /tmp/commits.txt
 
-          PAYLOAD=$(python3 -c "
-          import json, sys
-          log = sys.stdin.read()
-          print(json.dumps({
-              'model': '${{ env.OLLAMA_MODEL }}',
-              'stream': False,
-              'prompt': 'Write concise Markdown release notes (3-5 bullets) from these commits:\n' + log,
-          }))
-          " <<< "$LOG")
+          # Build payload safely via Python — avoids quoting issues with commit messages
+          python3 - << 'PYEOF'
+          import json
+          log = open("/tmp/commits.txt").read()
+          payload = {
+              "model":  "minimax-m2.7:cloud",
+              "stream": False,
+              "prompt": "Write concise Markdown release notes (3-5 bullet points) from these commits:\n" + log,
+          }
+          open("/tmp/ollama_notes_payload.json", "w").write(json.dumps(payload))
+          PYEOF
 
-          NOTES=$(curl -s -X POST "${{ env.OLLAMA_BASE_URL }}" \
-            -H "Content-Type: application/json" -d "$PAYLOAD" | \
-            python3 -c "import sys,json; print(json.load(sys.stdin).get('response','No notes.'))" \
-            2>/dev/null || echo "No notes.")
+          # Retry up to 5 times
+          for i in $(seq 1 5); do
+            echo "Ollama attempt $i/5"
+            RESPONSE=$(curl -s -X POST "${{ env.OLLAMA_BASE_URL }}" \
+              -H "Content-Type: application/json" \
+              -d @/tmp/ollama_notes_payload.json)
 
+            if echo "$RESPONSE" | grep -q '"response"'; then
+              echo "$RESPONSE" > /tmp/ollama_notes_response.json
+              echo "=== Ollama raw response ===" && cat /tmp/ollama_notes_response.json
+              break
+            fi
+
+            echo "Attempt $i failed, response: $RESPONSE"
+            sleep 30
+          done
+
+          # Extract notes, fall back to raw commit list on failure
+          python3 - << 'PYEOF'
+          import json, os
+
+          try:
+              data  = json.load(open("/tmp/ollama_notes_response.json"))
+              notes = data.get("response", "").strip()
+              if not notes:
+                  raise ValueError("Empty response")
+          except Exception as e:
+              print(f"Falling back to commit log: {e}")
+              notes = open("/tmp/commits.txt").read().strip()
+
+          open("/tmp/release_notes.txt", "w").write(notes)
+          print("=== Release notes ===")
+          print(notes)
+          PYEOF
+
+          # Write to GITHUB_OUTPUT using a unique delimiter
           {
-            echo "notes<<RELEASENOTES"
-            echo "$NOTES"
-            echo "RELEASENOTES"
+            echo "notes<<RELEASE_NOTES_EOF"
+            cat /tmp/release_notes.txt
+            echo "RELEASE_NOTES_EOF"
           } >> $GITHUB_OUTPUT
 
       - name: Create Forgejo release + upload artifact
