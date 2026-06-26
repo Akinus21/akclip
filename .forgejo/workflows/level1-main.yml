@@ -151,6 +151,8 @@ jobs:
     outputs:
       version: ${{ steps.bump.outputs.version }}
       asset_url: ${{ steps.upload.outputs.asset_url }}
+      release_id: ${{ steps.upload.outputs.release_id }}
+      tag: ${{ steps.upload.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -293,36 +295,178 @@ jobs:
               --data-binary "@$ASSET"
           fi
 
-          echo "asset_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$ASSET_NAME" \
-            >> "$GITHUB_OUTPUT"
+          {
+            echo "asset_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$ASSET_NAME"
+            echo "release_id=$RELEASE_ID"
+            echo "tag=$TAG"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Update Homebrew formula
-        if: vars.BREW_TAP_ENABLED == 'true'
+  # ============================================================
+  # bottles: build + upload Linux bottles as release assets
+  # Produces x86_64_linux (native) and arm64_linux (cross-compiled).
+  # macOS bottles would require a macos-latest runner which the CI
+  # host doesn't currently expose.
+  # ============================================================
+  bottles:
+    needs: release
+    if: needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      x86_64_linux_sha:  ${{ steps.bottle_x86.outputs.sha256 }}
+      arm64_linux_sha:   ${{ steps.bottle_arm64.outputs.sha256 }}
+      x86_64_linux_url:  ${{ steps.bottle_x86.outputs.url }}
+      arm64_linux_url:   ${{ steps.bottle_arm64.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Setup Rust
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Install cross toolchain (aarch64)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Build x86_64 binary
+        run: |
+          set -euo pipefail
+          cargo build --release --target x86_64-unknown-linux-gnu
+          mkdir -p /tmp/bottles/x86_64_linux/akclip
+          cp target/x86_64-unknown-linux-gnu/release/akclip \
+             /tmp/bottles/x86_64_linux/akclip/bin/
+
+      - name: Build aarch64 binary
+        run: |
+          set -euo pipefail
+          cargo build --release --target aarch64-unknown-linux-gnu
+          mkdir -p /tmp/bottles/arm64_linux/akclip
+          cp target/aarch64-unknown-linux-gnu/release/akclip \
+             /tmp/bottles/arm64_linux/akclip/bin/
+
+      - name: Pack x86_64 bottle
+        id: bottle_x86
         env:
+          VERSION: ${{ needs.release.outputs.version }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          TAG: ${{ needs.release.outputs.tag }}
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
         run: |
           set -euo pipefail
-          ASSET_URL="${{ steps.upload.outputs.asset_url }}"
+          VERSION="$VERSION"
+          BOTTLE_NAME="akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz"
+          RELEASE_ID="$RELEASE_ID"
 
-          curl -sL "$ASSET_URL" \
+          cd /tmp/bottles/x86_64_linux
+          tar czf "/tmp/$BOTTLE_NAME" akclip
+
+          SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
+          echo "x86_64_linux sha256: $SHA"
+
+          curl -s -X POST \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
             -H "Authorization: token $FORGEJO_TOKEN" \
-            -o /tmp/release_asset
-          SHA=$(sha256sum /tmp/release_asset | awk '{print $1}')
+            -H "Content-Type: application/octet-stream" \
+            --data-binary "@/tmp/$BOTTLE_NAME"
+
+          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
+          {
+            echo "sha256=$SHA"
+            echo "url=$URL"
+            echo "filename=$BOTTLE_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Pack arm64 bottle
+        id: bottle_arm64
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          TAG: ${{ needs.release.outputs.tag }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$VERSION"
+          BOTTLE_NAME="akclip-${VERSION}.arm64_linux.bottle.1.tar.gz"
+          RELEASE_ID="$RELEASE_ID"
+
+          cd /tmp/bottles/arm64_linux
+          tar czf "/tmp/$BOTTLE_NAME" akclip
+
+          SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
+          echo "arm64_linux sha256: $SHA"
+
+          curl -s -X POST \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary "@/tmp/$BOTTLE_NAME"
+
+          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
+          {
+            echo "sha256=$SHA"
+            echo "url=$URL"
+            echo "filename=$BOTTLE_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+  # ============================================================
+  # formula-update: render Formula/akclip.rb with the new bottle
+  # block and push it to both this repo and the external tap.
+  # Skipped entirely if BREW_TAP_ENABLED != 'true'.
+  # ============================================================
+  formula-update:
+    needs: [release, bottles]
+    if: |
+      needs.release.result == 'success' &&
+      needs.bottles.result == 'success' &&
+      vars.BREW_TAP_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Render formula
+        id: render
+        env:
+          ASSET_URL: ${{ needs.release.outputs.asset_url }}
+          VERSION: ${{ needs.release.outputs.version }}
+          X86_SHA: ${{ needs.bottles.outputs.x86_64_linux_sha }}
+          ARM_SHA: ${{ needs.bottles.outputs.arm64_linux_sha }}
+        run: |
+          set -euo pipefail
+          curl -sL "$ASSET_URL" -o /tmp/release_asset
+          SRC_SHA=$(sha256sum /tmp/release_asset | awk '{print $1}')
 
           REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
           CLASS_NAME=$(python3 -c "
           name = '$REPO_NAME'
           print(''.join(p.capitalize() for p in name.replace('-','_').split('_')))
           ")
+
           mkdir -p Formula
+
           cat > "Formula/${REPO_NAME}.rb" << FORMULA
           class ${CLASS_NAME} < Formula
             desc "Lightweight cross-platform command-line clipboard utility"
             homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
             url "$ASSET_URL"
-            version "${{ steps.bump.outputs.version }}"
-            sha256 "$SHA"
+            version "$VERSION"
+            sha256 "$SRC_SHA"
             license "MIT"
+
+            bottle do
+              rebuild 1
+              root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+              sha256 cellar: :any_skip_relocation, x86_64_linux: "$X86_SHA"
+              sha256 cellar: :any_skip_relocation, arm64_linux:  "$ARM_SHA"
+            end
 
             def install
               bin.install "${REPO_NAME}"
@@ -334,42 +478,30 @@ jobs:
           end
           FORMULA
 
+          cat "Formula/${REPO_NAME}.rb"
+
+      - name: Commit in-repo formula
+        run: |
+          set -euo pipefail
           git config user.name  "$BOT_NAME"
           git config user.email "$BOT_EMAIL"
           git add Formula/
           if ! git diff --staged --quiet; then
-            git commit -m "chore: update homebrew formula v${{ steps.bump.outputs.version }} $SKIP_MARKER"
+            git commit -m "chore: update homebrew formula v${{ needs.release.outputs.version }} with bottles $SKIP_MARKER"
             git push
+          else
+            echo "no in-repo formula change"
           fi
 
       - name: Sync formula to external tap repo
-        if: vars.BREW_TAP_ENABLED == 'true' && vars.TAP_REPO != ''
+        if: vars.TAP_REPO != ''
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           TAP_REPO: ${{ vars.TAP_REPO }}
           TAP_BRANCH: ${{ vars.TAP_BRANCH }}
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
-          # TAP_REPO is "owner/name" of the homebrew tap repo where users
-          # actually install from. Defaults to <github.repository_owner>/homebrew-<repo>-forge
-          # when TAP_REPO isn't set, but we only enter this step when vars.TAP_REPO != ''.
-
-          ASSET_URL="${{ steps.upload.outputs.asset_url }}"
-          VERSION="${{ steps.bump.outputs.version }}"
-
-          curl -sL "$ASSET_URL" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
-            -o /tmp/release_asset
-          SHA=$(sha256sum /tmp/release_asset | awk '{print $1}')
-
-          REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
-          CLASS_NAME=$(python3 -c "
-          name = '$REPO_NAME'
-          print(''.join(p.capitalize() for p in name.replace('-','_').split('_')))
-          ")
-
-          # Clone tap repo into a separate worktree to avoid disturbing the
-          # current checkout (which is on a [release-bot-skip] commit).
           TAP_DIR="/tmp/tap_work"
           rm -rf "$TAP_DIR"
           git clone \
@@ -377,45 +509,26 @@ jobs:
             "https://akinus:${FORGEJO_TOKEN}@forge.akinus21.com/${TAP_REPO}.git" \
             "$TAP_DIR"
 
+          cp "Formula/$(echo $GITHUB_REPOSITORY | cut -d/ -f2).rb" "$TAP_DIR/Formula/"
+
           cd "$TAP_DIR"
           git config user.name  "$BOT_NAME"
           git config user.email "$BOT_EMAIL"
-
-          mkdir -p Formula
-          cat > "Formula/${REPO_NAME}.rb" << FORMULA
-          class ${CLASS_NAME} < Formula
-            desc "Lightweight cross-platform command-line clipboard utility"
-            homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-            url "$ASSET_URL"
-            version "$VERSION"
-            sha256 "$SHA"
-            license "MIT"
-
-            def install
-              bin.install "${REPO_NAME}"
-            end
-
-            test do
-              assert_match version.to_s, shell_output("#{bin}/${REPO_NAME} --version")
-            end
-          end
-          FORMULA
-
-          git add "Formula/${REPO_NAME}.rb"
+          git add "Formula/"
           if ! git diff --staged --quiet; then
-            git commit -m "chore: update akclip formula to v$VERSION"
+            git commit -m "chore: update akclip formula to v$VERSION (with bottles)"
             git push origin "${TAP_BRANCH:-main}"
             echo "synced formula to $TAP_REPO"
           else
-            echo "no formula change"
+            echo "no tap formula change"
           fi
 
   # ============================================================
   # tidy: cleanup orphaned issue branches, toggle stale labels
   # ============================================================
   tidy:
-    needs: release
-    if: needs.release.result == 'success'
+    needs: [release, bottles]
+    if: needs.release.result == 'success' && needs.bottles.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Delete orphaned issue branches + toggle stale labels
