@@ -462,7 +462,7 @@ jobs:
           }
           PYEOF
 
-          RELEASE=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
+          RELEASE=$(curl -fsS -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/json" \
             -d @/tmp/release_payload.json)
@@ -474,11 +474,12 @@ jobs:
           ASSET_NAME=$(basename "${ASSET:-binary}")
 
           if [ -n "$RELEASE_ID" ] && [ -n "$ASSET" ] && [ -f "$ASSET" ]; then
-            curl -s -X POST \
+            curl -fsS -X POST \
               "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$ASSET_NAME" \
               -H "Authorization: token $FORGEJO_TOKEN" \
               -H "Content-Type: application/octet-stream" \
               --data-binary "@$ASSET"
+            echo "asset uploaded: $ASSET_NAME"
           fi
 
           {
@@ -609,16 +610,13 @@ jobs:
 
           SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
           echo "x86_64_linux sha256: $SHA"
-          echo "DEBUG: GITHUB_SERVER_URL=[$GITHUB_SERVER_URL]"
-          echo "DEBUG: GITHUB_REPOSITORY=[$GITHUB_REPOSITORY]"
-          echo "DEBUG: RELEASE_ID=[$RELEASE_ID]"
-          echo "DEBUG: bottle size: $(stat -c%s "/tmp/$BOTTLE_NAME") bytes"
 
-          curl -sv -X POST \
+          curl -fsS -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/$BOTTLE_NAME" 2>&1 | tail -20
+            --data-binary "@/tmp/$BOTTLE_NAME"
+          echo "bottle uploaded: $BOTTLE_NAME"
 
           URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
           {
@@ -652,16 +650,13 @@ jobs:
 
           SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
           echo "arm64_linux sha256: $SHA"
-          echo "DEBUG: GITHUB_SERVER_URL=[$GITHUB_SERVER_URL]"
-          echo "DEBUG: GITHUB_REPOSITORY=[$GITHUB_REPOSITORY]"
-          echo "DEBUG: RELEASE_ID=[$RELEASE_ID]"
-          echo "DEBUG: bottle size: $(stat -c%s "/tmp/$BOTTLE_NAME") bytes"
 
-          curl -sv -X POST \
+          curl -fsS -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/$BOTTLE_NAME" 2>&1 | tail -20
+            --data-binary "@/tmp/$BOTTLE_NAME"
+          echo "bottle uploaded: $BOTTLE_NAME"
 
           URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
           {
@@ -746,27 +741,26 @@ jobs:
 
           cat "Formula/${REPO_NAME}.rb"
 
-      - name: Commit in-repo formula (DEBUG)
+      - name: Commit in-repo formula
         env:
           VERSION:    ${{ needs.release.outputs.version }}
           BOT_NAME:   ${{ vars.BOT_NAME || 'devops-bot' }}
           BOT_EMAIL:  ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
         run: |
-          set +e
-          echo "DEBUG: A"
-          git config user.name  "test"
-          echo "DEBUG: B exit=$?"
-          git config user.email "test@test.com"
-          echo "DEBUG: C exit=$?"
-          git config --list 2>&1 | head -5
-          echo "DEBUG: D exit=$?"
-          ls Formula/ 2>&1
-          echo "DEBUG: E exit=$?"
-          git add Formula/ 2>&1
-          echo "DEBUG: F exit=$?"
-          git status 2>&1 | head -10
-          echo "DEBUG: G exit=$?"
-          echo "DEBUG: done"
+          set -euo pipefail
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          # Sync local main with remote before staging/pushing.
+          # Another bump commit may have landed since checkout.
+          git fetch origin main
+          git rebase origin/main
+          git add Formula/
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]"
+            git push
+          else
+            echo "no in-repo formula change"
+          fi
 
       - name: Commit in-repo formula
         env:
@@ -786,7 +780,6 @@ jobs:
           fi
 
       - name: Sync formula to external tap repo
-        if: vars.BREW_TAP_REPO != ''
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           TAP_REPO:      ${{ vars.BREW_TAP_REPO }}
@@ -794,8 +787,17 @@ jobs:
           VERSION:       ${{ needs.release.outputs.version }}
           BOT_NAME:      ${{ vars.BOT_NAME || 'devops-bot' }}
           BOT_EMAIL:     ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Skip when BREW_TAP_REPO is unset/empty. (Step-level if:
+          # with vars.X expressions doesn't reliably evaluate in
+          # Forgejo Actions; check inside the script instead.)
+          if [ -z "${TAP_REPO:-}" ]; then
+            echo "BREW_TAP_REPO not set; skipping tap sync"
+            exit 0
+          fi
+
           TAP_DIR="/tmp/tap_work"
           rm -rf "$TAP_DIR"
           git clone \
