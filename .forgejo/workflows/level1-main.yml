@@ -746,14 +746,44 @@ jobs:
 
           cat "Formula/${REPO_NAME}.rb"
 
+      - name: Commit in-repo formula (DEBUG)
+        env:
+          VERSION:    ${{ needs.release.outputs.version }}
+          BOT_NAME:   ${{ vars.BOT_NAME || 'devops-bot' }}
+          BOT_EMAIL:  ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+        run: |
+          echo "DEBUG: VERSION=[$VERSION]"
+          echo "DEBUG: BOT_NAME=[$BOT_NAME]"
+          echo "DEBUG: BOT_EMAIL=[$BOT_EMAIL]"
+          echo "DEBUG: PWD=[$(pwd)]"
+          echo "DEBUG: ls Formula/:"
+          ls -la Formula/ 2>&1
+          echo "DEBUG: git config user:"
+          git config --list | grep -E "user\." | head
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          git add Formula/
+          git status
+          if ! git diff --staged --quiet; then
+            echo "DEBUG: changes exist"
+            git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]" 2>&1
+            git push 2>&1
+          else
+            echo "no in-repo formula change"
+          fi
+
       - name: Commit in-repo formula
+        env:
+          VERSION:    ${{ needs.release.outputs.version }}
+          BOT_NAME:   ${{ vars.BOT_NAME || 'devops-bot' }}
+          BOT_EMAIL:  ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
         run: |
           set -euo pipefail
           git config user.name  "$BOT_NAME"
           git config user.email "$BOT_EMAIL"
           git add Formula/
           if ! git diff --staged --quiet; then
-            git commit -m "chore: update homebrew formula v${{ needs.release.outputs.version }} with bottles [release-bot-skip]"
+            git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]"
             git push
           else
             echo "no in-repo formula change"
@@ -763,9 +793,11 @@ jobs:
         if: vars.BREW_TAP_REPO != ''
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
-          TAP_REPO: ${{ vars.BREW_TAP_REPO }}
-          TAP_BRANCH: ${{ vars.BREW_TAP_BRANCH || 'main' }}
-          VERSION: ${{ needs.release.outputs.version }}
+          TAP_REPO:      ${{ vars.BREW_TAP_REPO }}
+          TAP_BRANCH:    ${{ vars.BREW_TAP_BRANCH || 'main' }}
+          VERSION:       ${{ needs.release.outputs.version }}
+          BOT_NAME:      ${{ vars.BOT_NAME || 'devops-bot' }}
+          BOT_EMAIL:     ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
         run: |
           set -euo pipefail
           TAP_DIR="/tmp/tap_work"
@@ -782,7 +814,7 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add "Formula/"
           if ! git diff --staged --quiet; then
-            git commit -m "chore: update formula to v$VERSION (with bottles)"
+            git commit -m "chore: update formula to v${VERSION} (with bottles)"
             git push origin "$TAP_BRANCH"
             echo "synced formula to $TAP_REPO"
           else
