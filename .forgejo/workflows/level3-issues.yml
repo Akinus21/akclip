@@ -208,14 +208,22 @@ jobs:
           REASON: ${{ needs.triage.outputs.reason }}
         run: |
           set -euo pipefail
-          BODY=$(REASON="$REASON" python3 -c "
-          import os, json
+
+          # Write the Python helper to a file so bash doesn't try to
+          # interpret backticks in the body text as command substitution.
+          cat > /tmp/build_skip_body.py << 'PYEOF'
+          import os
           reason = os.environ.get('REASON', '').strip()
+          base = 'Auto-triage: skipping this issue.'
+          hint  = 'If this is wrong, add the `bug` or `enhancement` label and re-comment, or open a PR manually.'
           if reason:
-              print('Auto-triage: skipping this issue.\n\n' + reason + '\n\nIf this is wrong, add the `bug` or `enhancement` label and re-comment, or open a PR manually.')
+              body = f"{base}\n\n{reason}\n\n{hint}"
           else:
-              print('Auto-triage: skipping this issue.\n\nIf this is wrong, add the `bug` or `enhancement` label and re-comment, or open a PR manually.')
-          ")
+              body = f"{base}\n\n{hint}"
+          print(body)
+          PYEOF
+
+          BODY=$(REASON="$REASON" python3 /tmp/build_skip_body.py)
           jq -n --arg body "$BODY" '{body:$body}' > /tmp/c.json
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
@@ -342,7 +350,10 @@ jobs:
           REQUESTED: ${{ steps.apply1.outputs.needs_more_files }}
         run: |
           set -euo pipefail
-          EXTRA=$(REQUESTED="$REQUESTED" python3 -c "
+
+          # Write to a file so bash doesn't interpret backticks as
+          # command substitution (a real bug we hit in skip-notify).
+          cat > /tmp/inline_requested.py << 'PYEOF'
           import os, json
           req = json.loads(os.environ['REQUESTED'].split('=', 1)[1])
           for fp in req:
@@ -351,12 +362,14 @@ jobs:
                       body = f.read()
                   size = os.path.getsize(fp)
                   print(f'\n### {fp}  ({size} bytes)')
-                  print('\`\`\`')
+                  print('```')
                   print(body.rstrip())
-                  print('\`\`\`')
+                  print('```')
               except Exception as e:
                   print(f'\n### {fp}  (could not read: {e})')
-          ")
+          PYEOF
+
+          EXTRA=$(REQUESTED="$REQUESTED" python3 /tmp/inline_requested.py)
           {
             cat /tmp/fix_prompt.txt
             echo ""
@@ -551,15 +564,16 @@ jobs:
             echo "PR already open for $HEAD -> $BASE - skipping."
             exit 0
           fi
+          PR_BODY=$(HEAD="$HEAD" BASE="$BASE" python3 -c "
+          import os, json
+          print(json.dumps({
+              'title': f'{os.environ[\"HEAD\"]} -> {os.environ[\"BASE\"]}',
+              'head':  os.environ['HEAD'],
+              'base':  os.environ['BASE'],
+              'body':  'Automated PR from CI pipeline.',
+          }))
+          ")
           curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "$(python3 -c "
-          import json
-          print(json.dumps({
-              'title': f'{$HEAD} -> $BASE',
-              'head':  '$HEAD',
-              'base':  '$BASE',
-              'body':  'Automated PR from CI pipeline.',
-          }))
-          ")"
+            -d "$PR_BODY""

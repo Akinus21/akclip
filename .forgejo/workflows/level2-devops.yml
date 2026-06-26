@@ -176,18 +176,19 @@ jobs:
             echo "PR already open for $HEAD -> $BASE - skipping."
             exit 0
           fi
+          PR_BODY=$(HEAD="$HEAD" BASE="$BASE" python3 -c "
+          import os, json
+          print(json.dumps({
+              'title': f'{os.environ[\"HEAD\"]} -> {os.environ[\"BASE\"]}',
+              'head':  os.environ['HEAD'],
+              'base':  os.environ['BASE'],
+              'body':  'Automated PR from CI pipeline.',
+          }))
+          ")
           curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "$(python3 -c "
-          import json
-          print(json.dumps({
-              'title': f'{$HEAD} -> $BASE',
-              'head':  '$HEAD',
-              'base':  '$BASE',
-              'body':  'Automated PR from CI pipeline.',
-          }))
-          ")"
+            -d "$PR_BODY"
 
   close-merged-issue:
     needs: create-pr
