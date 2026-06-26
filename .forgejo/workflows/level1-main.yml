@@ -646,9 +646,10 @@ jobs:
 
       - name: Upload bottles via forgejo-release action
         env:
-          TAG:           ${{ needs.release.outputs.tag }}
+          TAG: ${{ needs.release.outputs.tag }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
+          FORGEJO_PATH: /tmp/forgejo_action_path
         uses: https://code.forgejo.org/actions/forgejo-release@v2.13.1
         with:
           direction: upload
