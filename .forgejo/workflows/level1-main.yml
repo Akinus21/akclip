@@ -138,7 +138,7 @@ jobs:
   # ============================================================
   build-iterate:
     needs: detect
-    if: "!contains(github.event.head_commit.message, '[release-bot-skip]')"
+    if: contains(github.event.head_commit.message, '[release-bot-skip]') == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -269,7 +269,7 @@ jobs:
     needs: [detect, build-iterate]
     if: |
       needs.build-iterate.result == 'success' &&
-      !contains(github.event.head_commit.message, '[release-bot-skip]')
+      contains(github.event.head_commit.message, '[release-bot-skip]') == false
     runs-on: ubuntu-latest
     outputs:
       version:    ${{ steps.bump.outputs.version }}
