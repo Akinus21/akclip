@@ -692,6 +692,17 @@ jobs:
   # block and push to both this repo and the external tap.
   # Skipped entirely if BREW_TAP_ENABLED != 'true'.
   # ============================================================
+
+      - name: Upload bottles via forgejo-release action
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          TAG:     ${{ needs.release.outputs.tag }}
+        uses: https://code.forgejo.org/actions/forgejo-release@v2.13.1
+        with:
+          direction: upload
+          release-dir: /tmp/release_assets
+          tag: ${{ env.TAG }}
+          token: ${{ secrets.FORGEJO_TOKEN }}
   formula-update:
     needs: [detect, release, bottles]
     if: |
