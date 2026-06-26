@@ -19,10 +19,11 @@ env:
   OLLAMA_MODEL:          ${{ vars.OLLAMA_MODEL || 'minimax-m2.7:cloud' }}
   BOT_NAME:              ${{ vars.BOT_NAME || 'devops-bot' }}
   BOT_EMAIL:             ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-  SKIP_MARKER:           ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
   DEVOPS_BRANCH:         ${{ vars.DEVOPS_BRANCH || 'devops' }}
   ISSUE_BRANCH_PREFIX:   ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
   HELPERS:               .forgejo/workflows/_helpers.py
+  GITHUB_SERVER_URL:     ${{ github.server_url }}
+  GITHUB_REPOSITORY:     ${{ github.repository }}
 
 concurrency:
   # Issue events: group per-issue so concurrent issue activity doesn't cancel.
@@ -91,7 +92,7 @@ jobs:
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
-          ISSUE_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
+          ISSUE_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
         run: |
           set -euo pipefail
           COMMENTS_JSON=$(curl -s \
@@ -208,14 +209,22 @@ jobs:
           REASON: ${{ needs.triage.outputs.reason }}
         run: |
           set -euo pipefail
-          BODY=$(REASON="$REASON" python3 -c "
-          import os, json
+
+          # Write the Python helper to a file so bash doesn't try to
+          # interpret backticks in the body text as command substitution.
+          cat > /tmp/build_skip_body.py << 'PYEOF'
+          import os
           reason = os.environ.get('REASON', '').strip()
+          base = 'Auto-triage: skipping this issue.'
+          hint  = 'If this is wrong, add the `bug` or `enhancement` label and re-comment, or open a PR manually.'
           if reason:
-              print('Auto-triage: skipping this issue.\n\n' + reason + '\n\nIf this is wrong, add the `bug` or `enhancement` label and re-comment, or open a PR manually.')
+              body = f"{base}\n\n{reason}\n\n{hint}"
           else:
-              print('Auto-triage: skipping this issue.\n\nIf this is wrong, add the `bug` or `enhancement` label and re-comment, or open a PR manually.')
-          ")
+              body = f"{base}\n\n{hint}"
+          print(body)
+          PYEOF
+
+          BODY=$(REASON="$REASON" python3 /tmp/build_skip_body.py)
           jq -n --arg body "$BODY" '{body:$body}' > /tmp/c.json
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
@@ -342,7 +351,10 @@ jobs:
           REQUESTED: ${{ steps.apply1.outputs.needs_more_files }}
         run: |
           set -euo pipefail
-          EXTRA=$(REQUESTED="$REQUESTED" python3 -c "
+
+          # Write to a file so bash doesn't interpret backticks as
+          # command substitution (a real bug we hit in skip-notify).
+          cat > /tmp/inline_requested.py << 'PYEOF'
           import os, json
           req = json.loads(os.environ['REQUESTED'].split('=', 1)[1])
           for fp in req:
@@ -351,12 +363,14 @@ jobs:
                       body = f.read()
                   size = os.path.getsize(fp)
                   print(f'\n### {fp}  ({size} bytes)')
-                  print('\`\`\`')
+                  print('```')
                   print(body.rstrip())
-                  print('\`\`\`')
+                  print('```')
               except Exception as e:
                   print(f'\n### {fp}  (could not read: {e})')
-          ")
+          PYEOF
+
+          EXTRA=$(REQUESTED="$REQUESTED" python3 /tmp/inline_requested.py)
           {
             cat /tmp/fix_prompt.txt
             echo ""
@@ -392,10 +406,55 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add -A
           if ! git diff --staged --quiet; then
-            git commit -m "fix(ai): address #${{ github.event.issue.number }} $SKIP_MARKER"
+            git commit -m "fix(ai): address #${{ github.event.issue.number }} [release-bot-skip]"
             git push origin "$BRANCH"
           else
             echo "AI produced no changes; nothing to commit."
+          fi
+
+      # Open issue-N -> devops PR directly from this run. We don't
+      # rely on the forgejo-actions user's push re-triggering the
+      # workflow via 'push' (Forgejo Actions blocks that to prevent
+      # recursion), so the PR creation has to happen here. The
+      # separate build-iterate step (which runs on push events) is
+      # left in place for non-AI pushes (e.g., a human iterating on
+      # the issue branch).
+      - name: Open PR issue-N -> devops
+        if: success()
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          BRANCH: ${{ needs.triage.outputs.branch_name }}
+          BASE:   ${{ env.DEVOPS_BRANCH }}
+          ISSUE:  ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          EXISTING=$(curl -s \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$BRANCH&base=$BASE" \
+            -H "Authorization: token $FORGEJO_TOKEN")
+          COUNT=$(echo "$EXISTING" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+          if [ "$COUNT" -gt 0 ]; then
+            echo "PR already open for $BRANCH -> $BASE - skipping."
+            exit 0
+          fi
+          python3 - > /tmp/pr_body.json << 'PYEOF'
+          import json, os
+          print(json.dumps({
+              'title': os.environ['BRANCH'] + ' -> ' + os.environ['BASE'],
+              'head':  os.environ['BRANCH'],
+              'base':  os.environ['BASE'],
+              'body':  'Auto-implements #' + os.environ['ISSUE'] + '.\n\nOpen this PR to merge the AI-generated fix.',
+          }))
+          PYEOF
+          RESP=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d @/tmp/pr_body.json)
+          echo "$RESP"
+          if echo "$RESP" | grep -q '"id"'; then
+            echo "PR opened for $BRANCH -> $BASE"
+          else
+            echo "::warning::PR creation failed: $RESP"
+            exit 1
           fi
 
   build-iterate:
@@ -539,10 +598,15 @@ jobs:
       - name: Open PR issue-N -> devops
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          HEAD: ${{ github.ref_name }}
+          BASE: ${{ env.DEVOPS_BRANCH }}
         run: |
           set -euo pipefail
-          HEAD=$(echo "${{ github.ref }}" | sed 's|refs/heads/||')
-          BASE="$DEVOPS_BRANCH"
+          # github.ref_name = "issue-N" (strip refs/heads/)
+          # Fall back to ref parsing for older Forgejo versions.
+          if [ -z "$HEAD" ]; then
+            HEAD=$(echo "${{ github.ref }}" | sed 's|refs/heads/||')
+          fi
           EXISTING=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$HEAD&base=$BASE" \
             -H "Authorization: token $FORGEJO_TOKEN")
@@ -551,15 +615,22 @@ jobs:
             echo "PR already open for $HEAD -> $BASE - skipping."
             exit 0
           fi
-          curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d "$(python3 -c "
-          import json
+          python3 - > /tmp/pr_body.json << 'PYEOF'
+          import json, os
           print(json.dumps({
-              'title': f'{$HEAD} -> $BASE',
-              'head':  '$HEAD',
-              'base':  '$BASE',
+              'title': os.environ['HEAD'] + ' -> ' + os.environ['BASE'],
+              'head':  os.environ['HEAD'],
+              'base':  os.environ['BASE'],
               'body':  'Automated PR from CI pipeline.',
           }))
-          ")"
+          PYEOF
+          RESP=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d @/tmp/pr_body.json)
+          if echo "$RESP" | grep -q '"id"'; then
+            echo "PR opened for $HEAD -> $BASE"
+          else
+            echo "::warning::PR creation failed: $RESP"
+            exit 1
+          fi"

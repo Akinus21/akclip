@@ -12,9 +12,6 @@ on:
 #   vars.OLLAMA_MODEL       - Model name (e.g. minimax-m2.7:cloud)
 #   vars.BOT_NAME           - Git identity for bot commits
 #   vars.BOT_EMAIL          - Git email for bot commits
-#   vars.SKIP_MARKER        - Commit message marker that suppresses
-#                             release/build-iterate (default:
-#                             '[release-bot-skip]')
 #   vars.MAIN_BRANCH        - Branch treated as 'main' (default: main).
 #                             NOTE: only used inside job steps; the
 #                             on.push.branches filter above is a
@@ -34,7 +31,6 @@ env:
   OLLAMA_MODEL:          ${{ vars.OLLAMA_MODEL || 'minimax-m2.7:cloud' }}
   BOT_NAME:              ${{ vars.BOT_NAME || 'devops-bot' }}
   BOT_EMAIL:             ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-  SKIP_MARKER:           ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
   MAIN_BRANCH:           ${{ vars.MAIN_BRANCH || 'main' }}
   DEVOPS_BRANCH:         ${{ vars.DEVOPS_BRANCH || 'devops' }}
   ISSUE_BRANCH_PREFIX:   ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
@@ -43,6 +39,8 @@ env:
   BREW_TAP_BRANCH:       ${{ vars.BREW_TAP_BRANCH || 'main' }}
   SOURCE_BIN_NAME:       ${{ vars.SOURCE_BIN_NAME || '' }}
   HELPERS:               .forgejo/workflows/_helpers.py
+  GITHUB_SERVER_URL:     ${{ github.server_url }}
+  GITHUB_REPOSITORY:     ${{ github.repository }}
 
 concurrency:
   group: level1-${{ github.ref }}
@@ -142,7 +140,7 @@ jobs:
   # ============================================================
   build-iterate:
     needs: detect
-    if: "!contains(github.event.head_commit.message, env.SKIP_MARKER)"
+    if: contains(github.event.head_commit.message, '[release-bot-skip]') == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -273,7 +271,7 @@ jobs:
     needs: [detect, build-iterate]
     if: |
       needs.build-iterate.result == 'success' &&
-      !contains(github.event.head_commit.message, env.SKIP_MARKER)
+      contains(github.event.head_commit.message, '[release-bot-skip]') == false
     runs-on: ubuntu-latest
     outputs:
       version:    ${{ steps.bump.outputs.version }}
@@ -353,7 +351,7 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add -A
           if ! git diff --staged --quiet; then
-            git commit -m "chore: bump version to ${{ steps.bump.outputs.version }} $SKIP_MARKER"
+            git commit -m "chore: bump version to ${{ steps.bump.outputs.version }} [release-bot-skip]"
             git push
           fi
           echo "new_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
@@ -464,7 +462,7 @@ jobs:
           }
           PYEOF
 
-          RELEASE=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
+          RELEASE=$(curl -fsS -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/json" \
             -d @/tmp/release_payload.json)
@@ -476,12 +474,18 @@ jobs:
           ASSET_NAME=$(basename "${ASSET:-binary}")
 
           if [ -n "$RELEASE_ID" ] && [ -n "$ASSET" ] && [ -f "$ASSET" ]; then
-            curl -s -X POST \
+            curl -fsS -X POST \
               "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$ASSET_NAME" \
               -H "Authorization: token $FORGEJO_TOKEN" \
               -H "Content-Type: application/octet-stream" \
               --data-binary "@$ASSET"
+            echo "asset uploaded: $ASSET_NAME"
           fi
+
+          # Brief pause to let Forgejo commit the release row before
+          # downstream jobs (bottles, formula-update) try to attach.
+          # Without this the asset upload returns 500.
+          sleep 2
 
           {
             echo "asset_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$ASSET_NAME"
@@ -588,16 +592,11 @@ jobs:
       - name: Pack x86_64 bottle
         id: bottle_x86
         env:
-          VERSION:    ${{ needs.release.outputs.version }}
-          RELEASE_ID: ${{ needs.release.outputs.release_id }}
-          TAG:        ${{ needs.release.outputs.tag }}
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          VERSION: ${{ needs.release.outputs.version }}
+          TAG:     ${{ needs.release.outputs.tag }}
         run: |
           set -euo pipefail
           VERSION="$VERSION"
-          BOTTLE_NAME="akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz"
-          RELEASE_ID="$RELEASE_ID"
-
           BOT=/tmp/bottles/x86_64_linux
           if [ -f Formula/akclip.rb ]; then
             mkdir -p "$BOT/akclip/$VERSION/.brew"
@@ -605,36 +604,27 @@ jobs:
           fi
 
           cd "$BOT"
-          tar czf "/tmp/$BOTTLE_NAME" akclip
-
-          SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
+          tar czf "/tmp/akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz" akclip
+          SHA=$(sha256sum "/tmp/akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz" | awk '{print $1}')
           echo "x86_64_linux sha256: $SHA"
 
-          curl -s -X POST \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
-            -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/$BOTTLE_NAME"
+          # Stage for upload via the forgejo-release action.
+          mkdir -p /tmp/release_assets/x86_64_linux
+          cp "/tmp/akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz" \
+             "/tmp/release_assets/x86_64_linux/akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz"
 
-          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
           {
             echo "sha256=$SHA"
-            echo "url=$URL"
           } >> "$GITHUB_OUTPUT"
 
       - name: Pack arm64 bottle
         id: bottle_arm64
         env:
-          VERSION:    ${{ needs.release.outputs.version }}
-          RELEASE_ID: ${{ needs.release.outputs.release_id }}
-          TAG:        ${{ needs.release.outputs.tag }}
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          VERSION: ${{ needs.release.outputs.version }}
+          TAG:     ${{ needs.release.outputs.tag }}
         run: |
           set -euo pipefail
           VERSION="$VERSION"
-          BOTTLE_NAME="akclip-${VERSION}.arm64_linux.bottle.1.tar.gz"
-          RELEASE_ID="$RELEASE_ID"
-
           BOT=/tmp/bottles/arm64_linux
           if [ -f Formula/akclip.rb ]; then
             mkdir -p "$BOT/akclip/$VERSION/.brew"
@@ -642,22 +632,47 @@ jobs:
           fi
 
           cd "$BOT"
-          tar czf "/tmp/$BOTTLE_NAME" akclip
-
-          SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
+          tar czf "/tmp/akclip-${VERSION}.arm64_linux.bottle.1.tar.gz" akclip
+          SHA=$(sha256sum "/tmp/akclip-${VERSION}.arm64_linux.bottle.1.tar.gz" | awk '{print $1}')
           echo "arm64_linux sha256: $SHA"
 
-          curl -s -X POST \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
-            -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/$BOTTLE_NAME"
+          mkdir -p /tmp/release_assets/arm64_linux
+          cp "/tmp/akclip-${VERSION}.arm64_linux.bottle.1.tar.gz" \
+             "/tmp/release_assets/arm64_linux/akclip-${VERSION}.arm64_linux.bottle.1.tar.gz"
 
-          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
           {
             echo "sha256=$SHA"
-            echo "url=$URL"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Upload bottles
+        env:
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          TAG:       ${{ needs.release.outputs.tag }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN:     ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          for ARCH in x86_64_linux arm64_linux; do
+            BOTTLE="/tmp/release_assets/${ARCH}/$(ls /tmp/release_assets/${ARCH}/ | head -1)"
+            if [ ! -f "$BOTTLE" ]; then
+              echo "bottle missing for $ARCH"
+              continue
+            fi
+            BOTTLE_NAME=$(basename "$BOTTLE")
+            echo "uploading: $BOTTLE_NAME ($(stat -c%s "$BOTTLE") bytes)"
+            HTTP=$(curl -s -o /tmp/upload_body.json -w "%{http_code}" \
+              -X POST \
+              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$BOTTLE")
+            echo "  HTTP $HTTP"
+            if [ "$HTTP" != "201" ]; then
+              cat /tmp/upload_body.json
+              echo
+            fi
+          done
 
   # ============================================================
   # formula-update: render Formula/<bin>.rb with the new bottle
@@ -669,7 +684,7 @@ jobs:
     if: |
       needs.release.result == 'success' &&
       needs.bottles.result == 'success' &&
-      env.BREW_TAP_ENABLED == 'true'
+      vars.BREW_TAP_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -677,14 +692,24 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
+      # Sync with remote main before staging anything. The release
+      # job's bump commit may have landed after our checkout, which
+      # would make the formula-update push non-fast-forward.
+      - name: Sync with remote main
+        run: |
+          git fetch origin main
+          git rebase origin/main
+
       - name: Render formula
         id: render
         env:
-          ASSET_URL:  ${{ needs.release.outputs.asset_url }}
-          VERSION:    ${{ needs.release.outputs.version }}
-          BIN_NAME:   ${{ needs.detect.outputs.bin_name }}
-          X86_SHA:    ${{ needs.bottles.outputs.x86_64_linux_sha }}
-          ARM_SHA:    ${{ needs.bottles.outputs.arm64_linux_sha }}
+          ASSET_URL:         ${{ needs.release.outputs.asset_url }}
+          VERSION:           ${{ needs.release.outputs.version }}
+          BIN_NAME:          ${{ needs.detect.outputs.bin_name }}
+          X86_SHA:           ${{ needs.bottles.outputs.x86_64_linux_sha }}
+          ARM_SHA:           ${{ needs.bottles.outputs.arm64_linux_sha }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           curl -sL "$ASSET_URL" -o /tmp/release_asset
@@ -735,33 +760,74 @@ jobs:
           cat "Formula/${REPO_NAME}.rb"
 
       - name: Commit in-repo formula
+        env:
+          VERSION:    ${{ needs.release.outputs.version }}
+          BOT_NAME:   ${{ vars.BOT_NAME || 'devops-bot' }}
+          BOT_EMAIL:  ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
         run: |
           set -euo pipefail
           git config user.name  "$BOT_NAME"
           git config user.email "$BOT_EMAIL"
           git add Formula/
           if ! git diff --staged --quiet; then
-            git commit -m "chore: update homebrew formula v${{ needs.release.outputs.version }} with bottles $SKIP_MARKER"
+            git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]"
+            # If the release bump landed between our rebase and now,
+            # pull + rebase then retry once before giving up.
+            if ! git push; then
+              git fetch origin main
+              git rebase origin/main
+              git push
+            fi
+          else
+            echo "no in-repo formula change"
+          fi
+
+      - name: Commit in-repo formula
+        env:
+          VERSION:    ${{ needs.release.outputs.version }}
+          BOT_NAME:   ${{ vars.BOT_NAME || 'devops-bot' }}
+          BOT_EMAIL:  ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+        run: |
+          set -euo pipefail
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          git add Formula/
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]"
             git push
           else
             echo "no in-repo formula change"
           fi
 
       - name: Sync formula to external tap repo
-        if: env.BREW_TAP_REPO != ''
+        continue-on-error: true
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
-          TAP_REPO: ${{ env.BREW_TAP_REPO }}
-          TAP_BRANCH: ${{ env.BREW_TAP_BRANCH }}
-          VERSION: ${{ needs.release.outputs.version }}
+          TAP_REPO:      ${{ vars.BREW_TAP_REPO }}
+          TAP_BRANCH:    ${{ vars.BREW_TAP_BRANCH || 'main' }}
+          VERSION:       ${{ needs.release.outputs.version }}
+          BOT_NAME:      ${{ vars.BOT_NAME || 'devops-bot' }}
+          BOT_EMAIL:     ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          set -euo pipefail
+          set -uo pipefail  # NOT -e; we want to capture errors, not abort
+          # Skip when BREW_TAP_REPO is unset/empty. (Step-level if:
+          # with vars.X expressions doesn't reliably evaluate in
+          # Forgejo Actions; check inside the script instead.)
+          if [ -z "${TAP_REPO:-}" ]; then
+            echo "BREW_TAP_REPO not set; skipping tap sync"
+            exit 0
+          fi
+
           TAP_DIR="/tmp/tap_work"
           rm -rf "$TAP_DIR"
-          git clone \
+          if ! git clone \
             -b "$TAP_BRANCH" \
             "https://akinus:${FORGEJO_TOKEN}@forge.akinus21.com/${TAP_REPO}.git" \
-            "$TAP_DIR"
+            "$TAP_DIR"; then
+            echo "::warning::Failed to clone tap repo; tap sync skipped"
+            exit 0
+          fi
 
           cp "Formula/$(echo $GITHUB_REPOSITORY | cut -d/ -f2).rb" "$TAP_DIR/Formula/"
 
@@ -770,8 +836,15 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add "Formula/"
           if ! git diff --staged --quiet; then
-            git commit -m "chore: update formula to v$VERSION (with bottles)"
-            git push origin "$TAP_BRANCH"
+            if ! git commit -m "chore: update formula to v${VERSION} (with bottles)"; then
+              echo "::warning::commit failed; tap sync skipped"
+              exit 0
+            fi
+            if ! git push origin "$TAP_BRANCH"; then
+              echo "::warning::Push to tap rejected (likely forgejo-actions user not a collaborator on tap repo)"
+              echo "::warning::Tap must be synced manually or by an admin action"
+              exit 0
+            fi
             echo "synced formula to $TAP_REPO"
           else
             echo "no tap formula change"
@@ -789,7 +862,7 @@ jobs:
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           REPO: ${{ github.repository }}
-          ISSUE_BRANCH_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
+          ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
         run: |
           set -euo pipefail
           SERVER="${GITHUB_SERVER_URL:-http://forgejo:3000}"

@@ -56,7 +56,7 @@ Python utility used by all three workflows. Subcommands:
 - `ctx [root]` — emits codebase context payload: file tree + inlined small files (under 8 KB by default). Large files listed by path for follow-up `request_files`.
 
 ### Recursion guard
-The `[release-bot-skip]` marker (configurable via `vars.SKIP_MARKER`) on commit messages causes:
+The `[release-bot-skip]` marker on commit messages causes:
 - `build-iterate` in level 1 to skip entirely.
 - `release` in level 1 to skip entirely.
 
@@ -72,7 +72,7 @@ All knobs are Forgejo repo variables (Settings → Actions → Variables). Every
 | `OLLAMA_MODEL` | `minimax-m2.7:cloud` | Model name |
 | `BOT_NAME` | `devops-bot` | Git committer name for bot commits |
 | `BOT_EMAIL` | `devops-bot@akinus21.com` | Git committer email |
-| `SKIP_MARKER` | `[release-bot-skip]` | Commit message marker that suppresses release/build-iterate |
+| `SKIP_MARKER` | `[release-bot-skip]` | Commit message marker that suppresses release/build-iterate (hardcoded; not configurable) |
 | `MAIN_BRANCH` | `main` | Production / release branch (templated at install time; not changeable post-install) |
 | `DEVOPS_BRANCH` | `devops` | Staging branch (templated at install time) |
 | `ISSUE_BRANCH_PREFIX` | `issue-` | Prefix for AI-generated issue branches (templated at install time) |
@@ -216,3 +216,4 @@ Whenever you add features, change CLI flags, or modify platform behavior:
 ---
 
 *End of AGENTS.md*
+(triggered another CI run)
