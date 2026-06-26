@@ -218,6 +218,8 @@ jobs:
           REPO: ${{ github.repository }}
           COMMITS: ${{ steps.scan.outputs.commits }}
           ISSUE_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
+          ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
+          MAIN_BRANCH: ${{ vars.MAIN_BRANCH || 'main' }}
         run: |
           set -euo pipefail
           echo "=== Scanning commit messages for Fixes/Closes #N ==="
@@ -274,6 +276,3 @@ jobs:
               ok = api("PATCH", f"repos/{REPO}/issues/{n}", {"state": "closed"})
               print(f"closed issue #{n}: {'ok' if ok else 'failed'}")
           PYEOF
-        env:
-          ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
-          MAIN_BRANCH: ${{ vars.MAIN_BRANCH || 'main' }}
