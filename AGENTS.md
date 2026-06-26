@@ -103,13 +103,13 @@ cargo build --release
 - The CI pipeline posts build status and artifacts to the webhook for downstream deployment (e.g., Homebrew tap update).
 
 ## Homebrew Distribution
-- The Homebrew formula lives **in this repository** at `Formula/akclip.rb`. Level 1's `release` job regenerates it with each successful release, gated by the repo variable `BREW_TAP_ENABLED=true`.
+- **Tap repo:** `akinus/homebrew-akinus21-forge` — that's where users actually install from. Level 1's `release` job pushes the rendered formula to this repo (gated by `vars.BREW_TAP_ENABLED == 'true'` AND `vars.TAP_REPO` being set). If `TAP_REPO` is unset, only the in-repo `Formula/akclip.rb` is updated.
+- The in-repo `Formula/akclip.rb` is also regenerated each release for symmetry / single-source-of-truth.
 - Users install via:
   ```bash
-  brew tap Akinus21/tap https://forge.akinus21.com/Akinus21/homebrew-tap.git
-  brew install akclip
+  brew tap akinus/forgejo https://forge.akinus21.com/akinus/homebrew-akinus21-forge.git
+  brew install akinus/forgejo/akclip
   ```
-  (Tap repo URL to be confirmed; for now the formula is referenceable directly from this repo's `Formula/` directory.)
 
 ## Git Push Workflow
 The `gh` CLI is not authenticated in the CI environment, so use SSH directly with the provided key.

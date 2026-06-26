@@ -317,14 +317,19 @@ jobs:
           mkdir -p Formula
           cat > "Formula/${REPO_NAME}.rb" << FORMULA
           class ${CLASS_NAME} < Formula
-            desc "Auto-generated formula for ${REPO_NAME}"
+            desc "Lightweight cross-platform command-line clipboard utility"
             homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
             url "$ASSET_URL"
             version "${{ steps.bump.outputs.version }}"
             sha256 "$SHA"
+            license "MIT"
 
             def install
               bin.install "${REPO_NAME}"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/${REPO_NAME} --version")
             end
           end
           FORMULA
@@ -335,6 +340,74 @@ jobs:
           if ! git diff --staged --quiet; then
             git commit -m "chore: update homebrew formula v${{ steps.bump.outputs.version }} $SKIP_MARKER"
             git push
+          fi
+
+      - name: Sync formula to external tap repo
+        if: vars.BREW_TAP_ENABLED == 'true' && vars.TAP_REPO != ''
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          TAP_REPO: ${{ vars.TAP_REPO }}
+          TAP_BRANCH: ${{ vars.TAP_BRANCH }}
+        run: |
+          set -euo pipefail
+          # TAP_REPO is "owner/name" of the homebrew tap repo where users
+          # actually install from. Defaults to <github.repository_owner>/homebrew-<repo>-forge
+          # when TAP_REPO isn't set, but we only enter this step when vars.TAP_REPO != ''.
+
+          ASSET_URL="${{ steps.upload.outputs.asset_url }}"
+          VERSION="${{ steps.bump.outputs.version }}"
+
+          curl -sL "$ASSET_URL" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -o /tmp/release_asset
+          SHA=$(sha256sum /tmp/release_asset | awk '{print $1}')
+
+          REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
+          CLASS_NAME=$(python3 -c "
+          name = '$REPO_NAME'
+          print(''.join(p.capitalize() for p in name.replace('-','_').split('_')))
+          ")
+
+          # Clone tap repo into a separate worktree to avoid disturbing the
+          # current checkout (which is on a [release-bot-skip] commit).
+          TAP_DIR="/tmp/tap_work"
+          rm -rf "$TAP_DIR"
+          git clone \
+            -b "${TAP_BRANCH:-main}" \
+            "https://akinus:${FORGEJO_TOKEN}@forge.akinus21.com/${TAP_REPO}.git" \
+            "$TAP_DIR"
+
+          cd "$TAP_DIR"
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+
+          mkdir -p Formula
+          cat > "Formula/${REPO_NAME}.rb" << FORMULA
+          class ${CLASS_NAME} < Formula
+            desc "Lightweight cross-platform command-line clipboard utility"
+            homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            url "$ASSET_URL"
+            version "$VERSION"
+            sha256 "$SHA"
+            license "MIT"
+
+            def install
+              bin.install "${REPO_NAME}"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/${REPO_NAME} --version")
+            end
+          end
+          FORMULA
+
+          git add "Formula/${REPO_NAME}.rb"
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update akclip formula to v$VERSION"
+            git push origin "${TAP_BRANCH:-main}"
+            echo "synced formula to $TAP_REPO"
+          else
+            echo "no formula change"
           fi
 
   # ============================================================
