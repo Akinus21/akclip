@@ -2,7 +2,7 @@ name: Level 2 — Devops
 
 on:
   push:
-    branches: [${{ vars.DEVOPS_BRANCH || 'devops' }}]
+    branches: [devops]  # edit if your staging branch is named differently
 
 # See level1-main.yml for the full list of supported
 # vars.* keys. This workflow uses:

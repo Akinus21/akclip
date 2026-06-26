@@ -73,9 +73,9 @@ All knobs are Forgejo repo variables (Settings → Actions → Variables). Every
 | `BOT_NAME` | `devops-bot` | Git committer name for bot commits |
 | `BOT_EMAIL` | `devops-bot@akinus21.com` | Git committer email |
 | `SKIP_MARKER` | `[release-bot-skip]` | Commit message marker that suppresses release/build-iterate |
-| `MAIN_BRANCH` | `main` | Production / release branch |
-| `DEVOPS_BRANCH` | `devops` | Staging branch |
-| `ISSUE_BRANCH_PREFIX` | `issue-` | Prefix for AI-generated issue branches |
+| `MAIN_BRANCH` | `main` | Production / release branch (templated at install time; not changeable post-install) |
+| `DEVOPS_BRANCH` | `devops` | Staging branch (templated at install time) |
+| `ISSUE_BRANCH_PREFIX` | `issue-` | Prefix for AI-generated issue branches (templated at install time) |
 | `BREW_TAP_ENABLED` | `false` | Enable formula + bottle updates |
 | `BREW_TAP_REPO` | _(empty)_ | `owner/name` of your Homebrew tap |
 | `BREW_TAP_BRANCH` | `main` | Tap branch |

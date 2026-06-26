@@ -29,6 +29,7 @@ WORKFLOW_SRC="$SCRIPT_DIR/.forgejo/workflows"
 
 DEV_BRANCH="${DEV_BRANCH:-devops}"
 MAIN_BRANCH="${MAIN_BRANCH:-main}"
+ISSUE_BRANCH_PREFIX="${ISSUE_BRANCH_PREFIX:-issue-}"
 BOT_NAME="${BOT_NAME:-devops-bot}"
 BOT_EMAIL="${BOT_EMAIL:-devops-bot@akinus21.com}"
 REMOTE="${REMOTE:-origin}"
@@ -113,6 +114,16 @@ for f in level1-main.yml level2-devops.yml level3-issues.yml _helpers.py; do
   echo "Copied .forgejo/workflows/$f"
 done
 
+# ---------- template branch names ----------
+# The workflows ship with literal branch names (Forgejo Actions'
+# YAML parser doesn't accept template expressions in on.push.branches).
+# Replace them here so the install honours env overrides.
+ISSUE_PREFIX_RE=$(printf '%s' "$ISSUE_BRANCH_PREFIX" | sed 's/[][\\.^$*]/\\&/g')
+sed -i "s|branches: \\[main\\] *#.*|branches: [$MAIN_BRANCH]|" .forgejo/workflows/level1-main.yml
+sed -i "s|branches: \\[devops\\] *#.*|branches: [$DEV_BRANCH]|" .forgejo/workflows/level2-devops.yml
+sed -i "s|branches: \\[issue-\\*\\] *#.*|branches: [${ISSUE_PREFIX_RE}*]|" .forgejo/workflows/level3-issues.yml
+echo "Templated branch names: main=$MAIN_BRANCH devops=$DEV_BRANCH issue-prefix=$ISSUE_BRANCH_PREFIX"
+
 # ---------- optional Formula stub ----------
 REPO_NAME=$(basename "$(git rev-parse --show-toplevel)" .git 2>/dev/null \
              || git config --get remote.origin.url \
@@ -162,5 +173,5 @@ echo "       OLLAMA_BASE_URL  - defaults to https://ollama.akinus21.com/api/gene
 echo "       OLLAMA_MODEL     - defaults to minimax-m2.7:cloud"
 echo "       BREW_TAP_ENABLED - 'true' to enable formula + bottle updates"
 echo "       BREW_TAP_REPO    - owner/name of your Homebrew tap"
-echo "       MAIN_BRANCH / DEV_BRANCH / etc. - only set if your names differ"
+echo "       DEV_BRANCH / MAIN_BRANCH / ISSUE_BRANCH_PREFIX - only set if your branch names differ"
 echo "  3. Push to $DEV_BRANCH (or open a PR to $DEFAULT_BRANCH) to trigger the pipeline."

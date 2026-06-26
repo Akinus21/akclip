@@ -2,7 +2,7 @@ name: Level 1 — Main
 
 on:
   push:
-    branches: [${{ vars.MAIN_BRANCH || 'main' }}]
+    branches: [main]  # edit if your default branch is named differently
 
 # Workflow-level env. All values default if their corresponding
 # repo variable is unset; users configure via Forgejo repo
@@ -15,11 +15,13 @@ on:
 #   vars.SKIP_MARKER        - Commit message marker that suppresses
 #                             release/build-iterate (default:
 #                             '[release-bot-skip]')
-#   vars.MAIN_BRANCH        - Branch treated as 'main' (default: main)
-#   vars.DEVOPS_BRANCH      - Branch treated as 'devops'
-#                             (default: devops)
-#   vars.ISSUE_BRANCH_PREFIX - Prefix for AI-generated issue branches
-#                             (default: issue-)
+#   vars.MAIN_BRANCH        - Branch treated as 'main' (default: main).
+#                             NOTE: only used inside job steps; the
+#                             on.push.branches filter above is a
+#                             literal 'main' that the install script
+#                             rewrites to your value at install time.
+#   vars.DEVOPS_BRANCH      - Same constraint as MAIN_BRANCH.
+#   vars.ISSUE_BRANCH_PREFIX - Same constraint.
 #   vars.BREW_TAP_ENABLED   - 'true' to enable formula + bottle
 #                             updates (default: false)
 #   vars.BREW_TAP_REPO      - owner/name of the homebrew tap
