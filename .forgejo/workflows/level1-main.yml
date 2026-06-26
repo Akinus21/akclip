@@ -615,15 +615,30 @@ jobs:
 
           SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
           echo "x86_64_linux sha256: $SHA"
-          echo "DEBUG bottle file: $(stat -c%s /tmp/$BOTTLE_NAME) bytes"
-          ls -la /tmp/$BOTTLE_NAME
-          file /tmp/$BOTTLE_NAME
-          echo "---curl request---"
-          curl -fsSv -X POST \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
-            -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/$BOTTLE_NAME" 2>&1 || echo "curl exit=$?"
+
+          # Forgejo's release-assets API intermittently returns 500 for
+          # fresh releases. Retry up to 3 times with brief backoff.
+          ok=0
+          for i in 1 2 3; do
+            sleep $((i * 2))
+            HTTP=$(curl -s -o /tmp/upload_body.json -w "%{http_code}" \
+              -X POST \
+              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@/tmp/$BOTTLE_NAME")
+            echo "bottle upload attempt $i: HTTP $HTTP"
+            if [ "$HTTP" = "201" ]; then
+              ok=1
+              break
+            fi
+            cat /tmp/upload_body.json 2>/dev/null
+            echo
+          done
+          if [ "$ok" != "1" ]; then
+            echo "bottle upload failed after 3 attempts"
+            exit 1
+          fi
           echo "bottle uploaded: $BOTTLE_NAME"
 
           URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
