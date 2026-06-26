@@ -669,7 +669,7 @@ jobs:
     if: |
       needs.release.result == 'success' &&
       needs.bottles.result == 'success' &&
-      env.BREW_TAP_ENABLED == 'true'
+      vars.BREW_TAP_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -789,7 +789,7 @@ jobs:
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           REPO: ${{ github.repository }}
-          ISSUE_BRANCH_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
+          ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
         run: |
           set -euo pipefail
           SERVER="${GITHUB_SERVER_URL:-http://forgejo:3000}"
