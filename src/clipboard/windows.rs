@@ -39,3 +39,22 @@ pub fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_get_clipboard_content_returns_result() {
+        // Test that get_clipboard_content returns a Result (type check)
+        fn _check_type(_: Result<String, Box<dyn Error>>) {}
+        _check_type(get_clipboard_content());
+    }
+
+    #[test]
+    fn test_set_clipboard_content_returns_result() {
+        // Test that set_clipboard_content returns a Result (type check)
+        fn _check_type(_: Result<(), Box<dyn Error>>) {}
+        _check_type(set_clipboard_content("test"));
+    }
+}

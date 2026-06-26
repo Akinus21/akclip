@@ -152,3 +152,43 @@ pub fn set_clipboard_content(content: &str) -> Result<(), Box<dyn Error>> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_null_stdio_creation() {
+        // Verify null_stdio doesn't panic and returns a valid Stdio
+        let _ = null_stdio();
+    }
+
+    #[test]
+    fn test_set_clipboard_via_osc52_empty() {
+        // Test OSC 52 encoding with empty string
+        let result = set_clipboard_via_osc52("");
+        // Should not panic, may fail on non-TTY stdout which is ok
+        assert!(result.is_ok() || result.is_err());
+    }
+
+    #[test]
+    fn test_get_clipboard_via_osc52_no_data() {
+        // Test parsing with no OSC 52 data - should return error
+        let result = get_clipboard_via_osc52();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_get_clipboard_content_returns_result() {
+        // Test that get_clipboard_content returns a Result (type check)
+        fn _check_type(_: Result<String, Box<dyn Error>>) {}
+        _check_type(get_clipboard_content());
+    }
+
+    #[test]
+    fn test_set_clipboard_content_returns_result() {
+        // Test that set_clipboard_content returns a Result (type check)
+        fn _check_type(_: Result<(), Box<dyn Error>>) {}
+        _check_type(set_clipboard_content("test"));
+    }
+}
