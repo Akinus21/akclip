@@ -91,7 +91,7 @@ jobs:
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
-          ISSUE_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
+          ISSUE_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
         run: |
           set -euo pipefail
           COMMENTS_JSON=$(curl -s \

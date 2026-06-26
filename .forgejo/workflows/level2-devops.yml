@@ -218,7 +218,7 @@ jobs:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           REPO: ${{ github.repository }}
           COMMITS: ${{ steps.scan.outputs.commits }}
-          ISSUE_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
+          ISSUE_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
           ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
           MAIN_BRANCH: ${{ vars.MAIN_BRANCH || 'main' }}
         run: |
