@@ -67,8 +67,9 @@ jobs:
     if: github.event_name == 'issues' && needs.label_check.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     outputs:
-      action: ${{ steps.analyze.outputs.action }}
-      branch_name: ${{ steps.analyze.outputs.branch_name }}
+      action: ${{ steps.parse.outputs.action }}
+      branch_name: ${{ steps.parse.outputs.branch_name }}
+      reason: ${{ steps.parse.outputs.reason }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -102,12 +103,20 @@ jobs:
           print("# Issue title\n" + os.environ.get("ISSUE_TITLE", "") + "\n")
           print("# Issue body\n" + os.environ.get("ISSUE_BODY", "") + "\n")
           print("# Comments\n" + (os.environ.get("COMMENTS_TEXT") or "(none)") + "\n")
-          print("Return ONLY JSON with two keys:")
+          print("Return ONLY JSON with three keys:")
           print("  action: one of \"fix\", \"comment\", or \"skip\"")
-          print("  branch_name: must match ^issue-[0-9]+$ (use issue-N where N is the issue number)\n")
-          print("Use \"fix\" if the issue describes a concrete, actionable bug or enhancement.")
-          print("Use \"comment\" if it is a question, discussion, or needs clarification.")
-          print("Use \"skip\" if it is spam, off-topic, or already addressed.")
+          print("  branch_name: must match ^issue-[0-9]+$ (use issue-N where N is the issue number)")
+          print("  reason: one short sentence explaining the decision\n")
+          print("Decision rules:")
+          print("- Use \"fix\" if the issue describes a concrete bug or enhancement")
+          print("  in this repository's source code that an automated patch can address.")
+          print("- Use \"comment\" if it is a question, usage help, or needs clarification.")
+          print("- Use \"skip\" only if the issue is spam, off-topic for this repo,")
+          print("  or reports a problem in another repository / system that this")
+          print("  repo cannot fix.")
+          print()
+          print("When unsure between \"fix\" and \"comment\", prefer \"fix\" and let")
+          print("the apply stage reject it if the model produces nothing useful.")
           PYEOF
         env:
           ISSUE_TITLE: ${{ github.event.issue.title }}
@@ -133,12 +142,14 @@ jobs:
           done
 
       - name: Parse triage result
+        id: parse
         run: |
           set -euo pipefail
           ISSUE_NUMBER="${{ github.event.issue.number }}"
           DECISION=$(python3 "$HELPERS" parse /tmp/triage_resp.json || echo "{}")
           ACTION=$(echo "$DECISION" | python3 -c "import sys,json; print(json.load(sys.stdin).get('action','skip'))")
           BRANCH=$(echo "$DECISION" | python3 -c "import sys,json; v=json.load(sys.stdin).get('branch_name',''); print(v)")
+          REASON=$(echo "$DECISION" | python3 -c "import sys,json; print(json.load(sys.stdin).get('reason',''))")
           if ! echo "$BRANCH" | grep -qE '^issue-[0-9]+$'; then
             BRANCH="issue-$ISSUE_NUMBER"
           fi
@@ -148,8 +159,9 @@ jobs:
           {
             echo "action=$ACTION"
             echo "branch_name=$BRANCH"
+            echo "reason=$REASON"
           } >> "$GITHUB_OUTPUT"
-          echo "triage: action=$ACTION branch=$BRANCH"
+          echo "triage: action=$ACTION branch=$BRANCH reason=$REASON"
 
   comment:
     needs: triage
@@ -162,6 +174,31 @@ jobs:
         run: |
           set -euo pipefail
           jq -n '{body:"Thanks for reporting - a maintainer will investigate."}' > /tmp/c.json
+          curl -s -X POST \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" -d @/tmp/c.json
+
+  skip-notify:
+    needs: triage
+    if: github.event_name == 'issues' && needs.triage.outputs.action == 'skip'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post skip reason
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          REASON: ${{ needs.triage.outputs.reason }}
+        run: |
+          set -euo pipefail
+          BODY=$(REASON="$REASON" python3 -c "
+          import os, json
+          reason = os.environ.get('REASON', '').strip()
+          if reason:
+              print('Auto-triage: skipping this issue.\n\n' + reason + '\n\nIf this is wrong, add the `bug` or `enhancement` label and re-comment, or open a PR manually.')
+          else:
+              print('Auto-triage: skipping this issue.\n\nIf this is wrong, add the `bug` or `enhancement` label and re-comment, or open a PR manually.')
+          ")
+          jq -n --arg body "$BODY" '{body:$body}' > /tmp/c.json
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
             -H "Authorization: token $FORGEJO_TOKEN" \
