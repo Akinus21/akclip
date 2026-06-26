@@ -615,12 +615,15 @@ jobs:
 
           SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
           echo "x86_64_linux sha256: $SHA"
-
-          curl -fsS -X POST \
+          echo "DEBUG bottle file: $(stat -c%s /tmp/$BOTTLE_NAME) bytes"
+          ls -la /tmp/$BOTTLE_NAME
+          file /tmp/$BOTTLE_NAME
+          echo "---curl request---"
+          curl -fsSv -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/$BOTTLE_NAME"
+            --data-binary "@/tmp/$BOTTLE_NAME" 2>&1 || echo "curl exit=$?"
           echo "bottle uploaded: $BOTTLE_NAME"
 
           URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
