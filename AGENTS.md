@@ -14,6 +14,46 @@ It provides a single binary (`akclip`) that can be installed via Homebrew, Docke
 - **CLI entry point** (`src/main.rs`) parses command‑line arguments, selects the appropriate platform module via `#[cfg]`, and forwards data.  
 - **Configuration** (e.g., custom clipboard commands) can be overridden via environment variables.
 
+## CI/CD Pipeline — 3-Level Architecture
+
+The pipeline is split across three workflow files, each scoped to one branch layer. Push events route to the right workflow by branch filter; no runtime branch-type detection.
+
+### Level 3 — Issues (`.forgejo/workflows/level3-issues.yml`)
+Triggers on `issues: [opened, edited]` and `push.branches: ['issue-*']`.
+
+- **triage** — sends issue title + body + all comments to Ollama. Expects `{action: fix|comment|skip, branch_name}`.
+- **comment** — posts acknowledgement when action is `comment`.
+- **create-fix-branch** — when action is `fix`: creates `issue-N` branched off `devops`, sends full issue + codebase context payload (built by `_helpers.py ctx`) to Ollama, applies the AI's `changes` via `_helpers.py apply`. Supports one follow-up round-trip if Ollama asks for more files via `request_files`. Commits with `[release-bot-skip]` and pushes.
+- **build-iterate** — runs on push to `issue-*` branches: build + test, AI-fix retry loop (3 attempts) on failure.
+- **create-pr** — opens `issue-N → devops` PR (idempotent).
+
+### Level 2 — Devops (`.forgejo/workflows/level2-devops.yml`)
+Triggers on `push.branches: ['devops']`.
+
+- **build-iterate** — same shape: build + test, 3-attempt AI-fix loop.
+- **create-pr** — opens `devops → main` PR.
+- **close-merged-issue** — scans commits on this branch for `Fixes #N` / `Closes #N` markers, comments + closes each referenced issue.
+
+### Level 1 — Main (`.forgejo/workflows/level1-main.yml`)
+Triggers on `push.branches: ['main']`.
+
+- **build-iterate** — skipped if latest commit has `[release-bot-skip]` (avoids redundant builds on bump commits). Otherwise: build + test, 3-attempt AI-fix loop.
+- **release** — needs successful build. **Bumps `Cargo.toml` first, commits + pushes with `[release-bot-skip]`, then cuts the release on the new commit.** This prevents the recursive loop where bump pushes used to trigger another release. Tag format: `v<version>` (e.g. `v0.0.37`), not commit SHA. Homebrew formula updated in the same job, gated by `vars.BREW_TAP_ENABLED == 'true'`.
+- **tidy** — needs successful release. Deletes orphaned `issue-*` branches (issue closed, no open PR). Toggles `stale` label on `bug`/`enhancement` issues older than 30 days.
+
+### Shared helper — `.forgejo/workflows/_helpers.py`
+Python utility used by all three workflows. Subcommands:
+- `parse <resp.json>` — unwraps Ollama `{"response": "..."}` envelope, strips `\`\`\`json` fences, finds balanced JSON.
+- `apply <resp.json>` — applies `{"changes": [...]}` to disk; reports `request_files` on stderr if the model asked for more context.
+- `ctx [root]` — emits codebase context payload: file tree + inlined small files (under 8 KB by default). Large files listed by path for follow-up `request_files`.
+
+### Recursion guard
+The `[release-bot-skip]` marker on commit messages causes:
+- `build-iterate` in level 1 to skip entirely.
+- `release` in level 1 to skip entirely.
+
+So when level 1's release job pushes the bump commit, the resulting CI run is a no-op for that workflow.
+
 ## Key Files & Directories
 ```
 akclip/
@@ -21,12 +61,13 @@ akclip/
 ├── README.md                 # User documentation
 ├── AGENTS.md                 # This file – agent instructions
 ├── .gitignore                # Excludes /target, *.log, scratch files
-├── .forgejo/                 # CI/CD workflows
+├── .forgejo/                 # CI/CD workflows (3-level architecture)
 │   └── workflows/
-│       ├── build.yml         # Build, test, AI-fix, release, brew-tap, tidy
-│       ├── issue-handler.yml # Triage new/edited issues, auto-fix via Ollama
-│       └── _helpers.py       # Shared Python parser/apply-changes (used by both)
-├── Formula/                  # Homebrew formula (auto-updated by build.yml)
+│       ├── level1-main.yml       # Level 1: build, release (bump+cut), tidy
+│       ├── level2-devops.yml     # Level 2: build, PR to main, close-merged-issue
+│       ├── level3-issues.yml     # Level 3: triage, auto-fix, build, PR to devops
+│       └── _helpers.py           # Shared Python helper (parse/apply/ctx)
+├── Formula/                  # Homebrew formula (auto-updated by level1-main.yml, in-repo)
 └── src/
     ├── main.rs               # CLI entry point
     └── clipboard/
@@ -59,13 +100,13 @@ cargo build --release
 - The CI pipeline posts build status and artifacts to the webhook for downstream deployment (e.g., Homebrew tap update).
 
 ## Homebrew Distribution
-- **Tap repository:** `Akinus21/homebrew-tap`
-- After a successful CI build, the binary is uploaded to the tap via a release script (handled by the webhook).  
-- Users can install with:
+- The Homebrew formula lives **in this repository** at `Formula/akclip.rb`. Level 1's `release` job regenerates it with each successful release, gated by the repo variable `BREW_TAP_ENABLED=true`.
+- Users install via:
   ```bash
-  brew tap Akinus21/homebrew-tap
+  brew tap Akinus21/tap https://forge.akinus21.com/Akinus21/homebrew-tap.git
   brew install akclip
   ```
+  (Tap repo URL to be confirmed; for now the formula is referenceable directly from this repo's `Formula/` directory.)
 
 ## Git Push Workflow
 The `gh` CLI is not authenticated in the CI environment, so use SSH directly with the provided key.

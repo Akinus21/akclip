@@ -1,0 +1,454 @@
+name: Level 3 — Issues
+
+on:
+  issues:
+    types: [opened, edited]
+  push:
+    branches: ['issue-*']
+
+env:
+  OLLAMA_BASE_URL: https://ollama.akinus21.com/api/generate
+  OLLAMA_MODEL: minimax-m2.7:cloud
+  BOT_NAME: devops-bot
+  BOT_EMAIL: devops-bot@akinus21.com
+  SKIP_MARKER: "[release-bot-skip]"
+  HELPERS: .forgejo/workflows/_helpers.py
+  BASE_BRANCH: devops
+
+concurrency:
+  # Issue events: group per-issue so concurrent issue activity doesn't cancel.
+  # Push events to issue-*: group per-branch so a fast follow-up push cancels
+  # the previous in-progress build/iterate run.
+  group: >-
+    level3-${{ github.event_name == 'push' &&
+    github.ref ||
+    format('issue-{0}', github.event.issue.number) }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  triage:
+    if: github.event_name == 'issues'
+    runs-on: ubuntu-latest
+    outputs:
+      action: ${{ steps.analyze.outputs.action }}
+      branch_name: ${{ steps.analyze.outputs.branch_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Build prompt with full issue + comments
+        id: prep
+        run: |
+          set -euo pipefail
+          ISSUE_NUMBER="${{ github.event.issue.number }}"
+          ISSUE_TITLE=$(jq -r .title "$GITHUB_EVENT_PATH")
+          ISSUE_BODY=$(jq -r .body "$GITHUB_EVENT_PATH")
+          COMMENTS_JSON=$(curl -s \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
+            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" || echo "[]")
+          COMMENTS_TEXT=$(echo "$COMMENTS_JSON" | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          for i, c in enumerate(data, 1):
+              u = (c.get('user') or {}).get('login', 'unknown')
+              b = (c.get('body') or '').strip()
+              if b:
+                  print(f'--- comment {i} by {u} ---')
+                  print(b)
+                  print()
+          ")
+          python3 - <<'PYEOF' > /tmp/triage_prompt.txt
+          import os, json
+          print("Analyze this GitHub issue and decide whether to auto-fix it.\n")
+          print("# Issue title\n" + os.environ.get("ISSUE_TITLE", "") + "\n")
+          print("# Issue body\n" + os.environ.get("ISSUE_BODY", "") + "\n")
+          print("# Comments\n" + (os.environ.get("COMMENTS_TEXT") or "(none)") + "\n")
+          print("Return ONLY JSON with two keys:")
+          print("  action: one of \"fix\", \"comment\", or \"skip\"")
+          print("  branch_name: must match ^issue-[0-9]+$ (use issue-N where N is the issue number)\n")
+          print("Use \"fix\" if the issue describes a concrete, actionable bug or enhancement.")
+          print("Use \"comment\" if it is a question, discussion, or needs clarification.")
+          print("Use \"skip\" if it is spam, off-topic, or already addressed.")
+          PYEOF
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          COMMENTS_TEXT: ${{ steps.prep.outputs.comments }}
+
+      - name: Call Ollama
+        id: analyze
+        run: |
+          set -euo pipefail
+          PAYLOAD=$(jq -n --rawfile prompt /tmp/triage_prompt.txt \
+            '{model: $ARGS.named.model, prompt: $ARGS.named.prompt, stream: false}' \
+            --arg model "$OLLAMA_MODEL")
+          for i in $(seq 1 5); do
+            HTTP=$(curl -s -o /tmp/triage_resp.json -w "%{http_code}" \
+              -X POST "$OLLAMA_BASE_URL" \
+              -H "Content-Type: application/json" -d "$PAYLOAD" || echo "000")
+            if [ "$HTTP" = "200" ] && grep -q '"response"' /tmp/triage_resp.json; then
+              break
+            fi
+            echo "triage attempt $i: HTTP=$HTTP, retrying in 20s"
+            sleep 20
+          done
+
+      - name: Parse triage result
+        run: |
+          set -euo pipefail
+          ISSUE_NUMBER="${{ github.event.issue.number }}"
+          DECISION=$(python3 "$HELPERS" parse /tmp/triage_resp.json || echo "{}")
+          ACTION=$(echo "$DECISION" | python3 -c "import sys,json; print(json.load(sys.stdin).get('action','skip'))")
+          BRANCH=$(echo "$DECISION" | python3 -c "import sys,json; v=json.load(sys.stdin).get('branch_name',''); print(v)")
+          if ! echo "$BRANCH" | grep -qE '^issue-[0-9]+$'; then
+            BRANCH="issue-$ISSUE_NUMBER"
+          fi
+          if [ "$ACTION" != "fix" ] && [ "$ACTION" != "comment" ] && [ "$ACTION" != "skip" ]; then
+            ACTION="skip"
+          fi
+          {
+            echo "action=$ACTION"
+            echo "branch_name=$BRANCH"
+          } >> "$GITHUB_OUTPUT"
+          echo "triage: action=$ACTION branch=$BRANCH"
+
+  comment:
+    needs: triage
+    if: github.event_name == 'issues' && needs.triage.outputs.action == 'comment'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Acknowledge
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          jq -n '{body:"Thanks for reporting - a maintainer will investigate."}' > /tmp/c.json
+          curl -s -X POST \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" -d @/tmp/c.json
+
+  create-fix-branch:
+    needs: triage
+    if: github.event_name == 'issues' && needs.triage.outputs.action == 'fix'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Create branch off devops
+        run: |
+          set -euo pipefail
+          BRANCH="${{ needs.triage.outputs.branch_name }}"
+          git fetch origin "$BASE_BRANCH" 2>/dev/null || true
+          git checkout -b "$BRANCH" "origin/$BASE_BRANCH" 2>/dev/null \
+            || git checkout -b "$BRANCH"
+
+      - name: Build prompt with full issue + codebase context
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          ISSUE_NUMBER="${{ github.event.issue.number }}"
+          COMMENTS_JSON=$(curl -s \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
+            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" || echo "[]")
+          COMMENTS_TEXT=$(echo "$COMMENTS_JSON" | COMMENTS_PATH=/dev/stdin python3 -c "
+          import os, json, sys
+          data = json.load(sys.stdin)
+          for i, c in enumerate(data, 1):
+              u = (c.get('user') or {}).get('login', 'unknown')
+              b = (c.get('body') or '').strip()
+              if b:
+                  print(f'--- comment {i} by {u} ---')
+                  print(b)
+                  print()
+          ")
+          CTX=$(python3 "$HELPERS" ctx . --max-inline 8192 --max-total 200000)
+
+          # Write prompt via Python with environment variables. Avoid heredocs
+          # inside YAML literal blocks — indentation rules are tricky.
+          cat > /tmp/build_fix_prompt.py << 'PYPROMPT'
+          import os
+          title = os.environ.get("ISSUE_TITLE", "")
+          body = os.environ.get("ISSUE_BODY", "")
+          comments = os.environ.get("COMMENTS_TEXT", "") or "(none)"
+          ctx = os.environ.get("CTX", "")
+          print("You are fixing a GitHub issue in this Rust project. Produce the minimal,")
+          print("correct change set as JSON.")
+          print()
+          print("=== Issue title ===")
+          print(title)
+          print()
+          print("=== Issue body ===")
+          print(body)
+          print()
+          print("=== Comments ===")
+          print(comments)
+          print()
+          print("=== Codebase context ===")
+          print(ctx)
+          print()
+          print("=== Response format ===")
+          print("Return ONLY JSON with this exact shape:")
+          print("{")
+          print('  "changes": [')
+          print('    {"file": "path/from/repo/root", "operation": "create|modify|delete", "content": "..."}')
+          print("  ],")
+          print('  "request_files": ["optional/paths/to/inline/next/round"]')
+          print("}")
+          print()
+          print("Rules:")
+          print("- Every file in 'changes' uses a path relative to the repository root.")
+          print("- 'content' is the COMPLETE new file body. For modify it REPLACES the file.")
+          print("- Use 'delete' sparingly.")
+          print("- If you need a file listed as 'too large to inline', include its path")
+          print("  in 'request_files'. Do NOT include files you can already see.")
+          print("- Make the MINIMAL change that fixes the issue.")
+          PYPROMPT
+          ISSUE_TITLE="$ISSUE_TITLE" \
+          ISSUE_BODY="$ISSUE_BODY" \
+          COMMENTS_TEXT="$COMMENTS_TEXT" \
+          CTX="$CTX" \
+            python3 /tmp/build_fix_prompt.py > /tmp/fix_prompt.txt
+          echo "prompt built: $(wc -c < /tmp/fix_prompt.txt) bytes"
+
+      - name: Call Ollama (round 1)
+        run: |
+          set -euo pipefail
+          PAYLOAD=$(jq -n --rawfile prompt /tmp/fix_prompt.txt \
+            '{model: $ARGS.named.model, prompt: $ARGS.named.prompt, stream: false}' \
+            --arg model "$OLLAMA_MODEL")
+          for i in $(seq 1 5); do
+            HTTP=$(curl -s -o /tmp/fix_resp.json -w "%{http_code}" \
+              -X POST "$OLLAMA_BASE_URL" \
+              -H "Content-Type: application/json" -d "$PAYLOAD" || echo "000")
+            if [ "$HTTP" = "200" ] && grep -q '"response"' /tmp/fix_resp.json; then
+              break
+            fi
+            echo "ollama attempt $i: HTTP=$HTTP"
+            sleep 20
+          done
+
+      - name: Apply round 1 + capture request_files
+        id: apply1
+        run: |
+          set -euo pipefail
+          # Capture stderr (where helper logs request_files) without losing exit status.
+          ERR=$(python3 "$HELPERS" apply /tmp/fix_resp.json 2>&1 >/dev/null || true)
+          REQ=$(echo "$ERR" | grep -oE 'request_files=\[[^]]*\]' || true)
+          echo "needs_more_files=$REQ" >> "$GITHUB_OUTPUT"
+
+      - name: Call Ollama (round 2 with requested files)
+        if: steps.apply1.outputs.needs_more_files != ''
+        env:
+          REQUESTED: ${{ steps.apply1.outputs.needs_more_files }}
+        run: |
+          set -euo pipefail
+          EXTRA=$(REQUESTED="$REQUESTED" python3 -c "
+          import os, json
+          req = json.loads(os.environ['REQUESTED'].split('=', 1)[1])
+          for fp in req:
+              try:
+                  with open(fp, 'r', encoding='utf-8', errors='replace') as f:
+                      body = f.read()
+                  import os as _os
+                  size = _os.path.getsize(fp)
+                  print(f'\n### {fp}  ({size} bytes)')
+                  print('\`\`\`')
+                  print(body.rstrip())
+                  print('\`\`\`')
+              except Exception as e:
+                  print(f'\n### {fp}  (could not read: {e})')
+          ")
+          {
+            cat /tmp/fix_prompt.txt
+            echo ""
+            echo "=== Additional files you requested ==="
+            echo "$EXTRA"
+            echo ""
+            echo "Now produce the JSON changes object."
+          } > /tmp/fix_prompt2.txt
+          PAYLOAD=$(jq -n --rawfile prompt /tmp/fix_prompt2.txt \
+            '{model: $ARGS.named.model, prompt: $ARGS.named.prompt, stream: false}' \
+            --arg model "$OLLAMA_MODEL")
+          for i in $(seq 1 5); do
+            HTTP=$(curl -s -o /tmp/fix_resp2.json -w "%{http_code}" \
+              -X POST "$OLLAMA_BASE_URL" \
+              -H "Content-Type: application/json" -d "$PAYLOAD" || echo "000")
+            if [ "$HTTP" = "200" ] && grep -q '"response"' /tmp/fix_resp2.json; then
+              break
+            fi
+            sleep 20
+          done
+
+      - name: Apply round 2
+        if: steps.apply1.outputs.needs_more_files != ''
+        run: |
+          set -euo pipefail
+          python3 "$HELPERS" apply /tmp/fix_resp2.json || true
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          BRANCH="${{ needs.triage.outputs.branch_name }}"
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          git add -A
+          if ! git diff --staged --quiet; then
+            git commit -m "fix(ai): address #${{ github.event.issue.number }} $SKIP_MARKER"
+            git push origin "$BRANCH"
+          else
+            echo "AI produced no changes; nothing to commit."
+          fi
+
+  build-iterate:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Setup Rust
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Detect language
+        id: detect
+        run: |
+          if   [ -f Cargo.toml ];                         then echo "language=rust"   >> $GITHUB_OUTPUT
+          elif [ -f go.mod ];                             then echo "language=go"     >> $GITHUB_OUTPUT
+          elif [ -f package.json ];                       then echo "language=node"   >> $GITHUB_OUTPUT
+          elif [ -f pyproject.toml ] || [ -f setup.py ]; then echo "language=python" >> $GITHUB_OUTPUT
+          else                                                 echo "language=other"  >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build + Test (iteration 0)
+        id: build
+        run: |
+          set -o pipefail
+          case "${{ steps.detect.outputs.language }}" in
+            rust)
+              cargo build --release 2>&1 | tee /tmp/build.log
+              cargo test  --release 2>&1 | tee -a /tmp/build.log
+              ;;
+            go)
+              go build ./... 2>&1 | tee /tmp/build.log
+              go test  ./... 2>&1 | tee -a /tmp/build.log
+              ;;
+            node)
+              npm ci   2>&1 | tee /tmp/build.log
+              npm test 2>&1 | tee -a /tmp/build.log
+              ;;
+            python)
+              pip install -e . -q 2>&1 | tee /tmp/build.log
+              python -m pytest   2>&1 | tee -a /tmp/build.log
+              ;;
+            *)
+              echo "No build configured for language: ${{ steps.detect.outputs.language }}"
+              ;;
+          esac
+
+      - name: AI-fix loop (3 attempts)
+        if: failure()
+        run: |
+          set -uo pipefail
+          for iter in 1 2 3; do
+            echo "=== AI-fix iteration $iter ==="
+
+            python3 - > /tmp/fix_payload.json << 'PYEOF'
+          import json, os
+          try:
+              log = open("/tmp/build.log", "rb").read()[-3000:].decode("utf-8", errors="replace")
+          except Exception:
+              log = "No build log."
+          payload = {
+              "model": os.environ["OLLAMA_MODEL"],
+              "stream": False,
+              "prompt": (
+                  "The build below failed. Return ONLY JSON: "
+                  "{\"changes\": [{\"file\": \"path\", \"operation\": "
+                  "\"create|modify|delete\", \"content\": \"...\"}]}\n\n"
+                  + "Build log:\n" + log
+              ),
+          }
+          print(json.dumps(payload))
+          PYEOF
+
+            for i in $(seq 1 5); do
+              HTTP=$(curl -s -o /tmp/fix_resp.json -w "%{http_code}" \
+                -X POST "$OLLAMA_BASE_URL" \
+                -H "Content-Type: application/json" \
+                -d @/tmp/fix_payload.json || echo "000")
+              if [ "$HTTP" = "200" ] && grep -q '"response"' /tmp/fix_resp.json; then
+                break
+              fi
+              sleep 20
+            done
+
+            python3 "$HELPERS" apply /tmp/fix_resp.json || true
+
+            git config user.name  "$BOT_NAME"
+            git config user.email "$BOT_EMAIL"
+            git add -A
+            if ! git diff --staged --quiet; then
+              git commit -m "fix(ci): AI build-fix iteration $iter"
+              git push
+            fi
+
+            # Try rebuild
+            set +e
+            case "${{ steps.detect.outputs.language }}" in
+              rust)   cargo build --release 2>&1 | tee /tmp/build.log ;;
+              go)     go build ./... 2>&1 | tee /tmp/build.log ;;
+              node)   npm run build 2>&1 | tee /tmp/build.log ;;
+              python) pip install -e . -q 2>&1 | tee /tmp/build.log ;;
+            esac
+            BUILD_RC=$?
+            set -e
+            if [ "$BUILD_RC" = "0" ]; then
+              echo "build OK after iteration $iter"
+              exit 0
+            fi
+          done
+          echo "AI-fix gave up after 3 iterations."
+          exit 1
+
+  create-pr:
+    needs: build-iterate
+    if: github.event_name == 'push' && needs.build-iterate.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open PR issue-N -> devops
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          HEAD=$(echo "${{ github.ref }}" | sed 's|refs/heads/||')
+          BASE="$BASE_BRANCH"
+          EXISTING=$(curl -s \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$HEAD&base=$BASE" \
+            -H "Authorization: token $FORGEJO_TOKEN")
+          COUNT=$(echo "$EXISTING" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+          if [ "$COUNT" -gt 0 ]; then
+            echo "PR already open for $HEAD -> $BASE - skipping."
+            exit 0
+          fi
+          curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$(python3 -c "
+          import json
+          print(json.dumps({
+              'title': f'{$HEAD} -> $BASE',
+              'head':  '$HEAD',
+              'base':  '$BASE',
+              'body':  'Automated PR from CI pipeline.',
+          }))
+          ")"
