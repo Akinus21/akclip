@@ -644,20 +644,35 @@ jobs:
             echo "sha256=$SHA"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Upload bottles via forgejo-release action
+      - name: Upload bottles
         env:
-          TAG: ${{ needs.release.outputs.tag }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          TAG:       ${{ needs.release.outputs.tag }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
-          FORGEJO_PATH: /tmp/forgejo_action_path
-        uses: https://code.forgejo.org/actions/forgejo-release@v2.13.1
-        with:
-          direction: upload
-          url: ${{ env.GITHUB_SERVER_URL }}
-          repo: ${{ env.GITHUB_REPOSITORY }}
-          tag: ${{ env.TAG }}
-          release-dir: /tmp/release_assets
-          token: ${{ secrets.FORGEJO_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN:     ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          for ARCH in x86_64_linux arm64_linux; do
+            BOTTLE="/tmp/release_assets/${ARCH}/$(ls /tmp/release_assets/${ARCH}/ | head -1)"
+            if [ ! -f "$BOTTLE" ]; then
+              echo "bottle missing for $ARCH"
+              continue
+            fi
+            BOTTLE_NAME=$(basename "$BOTTLE")
+            echo "uploading: $BOTTLE_NAME ($(stat -c%s "$BOTTLE") bytes)"
+            HTTP=$(curl -s -o /tmp/upload_body.json -w "%{http_code}" \
+              -X POST \
+              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$BOTTLE")
+            echo "  HTTP $HTTP"
+            if [ "$HTTP" != "201" ]; then
+              cat /tmp/upload_body.json
+              echo
+            fi
+          done
 
   # ============================================================
   # formula-update: render Formula/<bin>.rb with the new bottle
