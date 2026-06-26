@@ -22,6 +22,8 @@ env:
   DEVOPS_BRANCH:         ${{ vars.DEVOPS_BRANCH || 'devops' }}
   ISSUE_BRANCH_PREFIX:   ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
   HELPERS:               .forgejo/workflows/_helpers.py
+  GITHUB_SERVER_URL:     ${{ github.server_url }}
+  GITHUB_REPOSITORY:     ${{ github.repository }}
 
 concurrency:
   # Issue events: group per-issue so concurrent issue activity doesn't cancel.

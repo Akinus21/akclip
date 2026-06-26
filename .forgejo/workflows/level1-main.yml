@@ -39,6 +39,8 @@ env:
   BREW_TAP_BRANCH:       ${{ vars.BREW_TAP_BRANCH || 'main' }}
   SOURCE_BIN_NAME:       ${{ vars.SOURCE_BIN_NAME || '' }}
   HELPERS:               .forgejo/workflows/_helpers.py
+  GITHUB_SERVER_URL:     ${{ github.server_url }}
+  GITHUB_REPOSITORY:     ${{ github.repository }}
 
 concurrency:
   group: level1-${{ github.ref }}

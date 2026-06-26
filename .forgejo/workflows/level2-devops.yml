@@ -17,6 +17,8 @@ env:
   DEVOPS_BRANCH:   ${{ vars.DEVOPS_BRANCH || 'devops' }}
   MAIN_BRANCH:     ${{ vars.MAIN_BRANCH || 'main' }}
   HELPERS:         .forgejo/workflows/_helpers.py
+  GITHUB_SERVER_URL:     ${{ github.server_url }}
+  GITHUB_REPOSITORY:     ${{ github.repository }}
 
 concurrency:
   group: level2-${{ github.ref }}
