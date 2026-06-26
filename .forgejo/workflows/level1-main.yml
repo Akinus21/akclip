@@ -609,12 +609,16 @@ jobs:
 
           SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
           echo "x86_64_linux sha256: $SHA"
+          echo "DEBUG: GITHUB_SERVER_URL=[$GITHUB_SERVER_URL]"
+          echo "DEBUG: GITHUB_REPOSITORY=[$GITHUB_REPOSITORY]"
+          echo "DEBUG: RELEASE_ID=[$RELEASE_ID]"
+          echo "DEBUG: bottle size: $(stat -c%s "/tmp/$BOTTLE_NAME") bytes"
 
-          curl -s -X POST \
+          curl -sv -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/$BOTTLE_NAME"
+            --data-binary "@/tmp/$BOTTLE_NAME" 2>&1 | tail -20
 
           URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
           {
@@ -648,12 +652,16 @@ jobs:
 
           SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
           echo "arm64_linux sha256: $SHA"
+          echo "DEBUG: GITHUB_SERVER_URL=[$GITHUB_SERVER_URL]"
+          echo "DEBUG: GITHUB_REPOSITORY=[$GITHUB_REPOSITORY]"
+          echo "DEBUG: RELEASE_ID=[$RELEASE_ID]"
+          echo "DEBUG: bottle size: $(stat -c%s "/tmp/$BOTTLE_NAME") bytes"
 
-          curl -s -X POST \
+          curl -sv -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/$BOTTLE_NAME"
+            --data-binary "@/tmp/$BOTTLE_NAME" 2>&1 | tail -20
 
           URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
           {
