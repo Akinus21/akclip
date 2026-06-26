@@ -423,10 +423,11 @@ jobs:
         if: success()
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          BRANCH: ${{ needs.triage.outputs.branch_name }}
+          BASE:   ${{ env.DEVOPS_BRANCH }}
+          ISSUE:  ${{ github.event.issue.number }}
         run: |
           set -euo pipefail
-          BRANCH="${{ needs.triage.outputs.branch_name }}"
-          BASE="$DEVOPS_BRANCH"
           EXISTING=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$BRANCH&base=$BASE" \
             -H "Authorization: token $FORGEJO_TOKEN")
@@ -435,23 +436,25 @@ jobs:
             echo "PR already open for $BRANCH -> $BASE - skipping."
             exit 0
           fi
-          PR_BODY=$(BRANCH="$BRANCH" BASE="$BASE" ISSUE="${{ github.event.issue.number }}" python3 -c "
-          import os, json
+          python3 - > /tmp/pr_body.json << 'PYEOF'
+          import json, os
           print(json.dumps({
               'title': os.environ['BRANCH'] + ' -> ' + os.environ['BASE'],
               'head':  os.environ['BRANCH'],
               'base':  os.environ['BASE'],
-              'body':  'Auto-implements #' + os.environ['ISSUE'] + '.\\n\\nOpen this PR to merge the AI-generated fix.',
+              'body':  'Auto-implements #' + os.environ['ISSUE'] + '.\n\nOpen this PR to merge the AI-generated fix.',
           }))
-          ")
+          PYEOF
           RESP=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "$PR_BODY")
+            -d @/tmp/pr_body.json)
+          echo "$RESP"
           if echo "$RESP" | grep -q '"id"'; then
             echo "PR opened for $BRANCH -> $BASE"
           else
             echo "::warning::PR creation failed: $RESP"
+            exit 1
           fi
 
   build-iterate:
@@ -595,10 +598,15 @@ jobs:
       - name: Open PR issue-N -> devops
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          HEAD: ${{ github.ref_name }}
+          BASE: ${{ env.DEVOPS_BRANCH }}
         run: |
           set -euo pipefail
-          HEAD=$(echo "${{ github.ref }}" | sed 's|refs/heads/||')
-          BASE="$DEVOPS_BRANCH"
+          # github.ref_name = "issue-N" (strip refs/heads/)
+          # Fall back to ref parsing for older Forgejo versions.
+          if [ -z "$HEAD" ]; then
+            HEAD=$(echo "${{ github.ref }}" | sed 's|refs/heads/||')
+          fi
           EXISTING=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$HEAD&base=$BASE" \
             -H "Authorization: token $FORGEJO_TOKEN")
@@ -607,16 +615,22 @@ jobs:
             echo "PR already open for $HEAD -> $BASE - skipping."
             exit 0
           fi
-          PR_BODY=$(HEAD="$HEAD" BASE="$BASE" python3 -c "
-          import os, json
+          python3 - > /tmp/pr_body.json << 'PYEOF'
+          import json, os
           print(json.dumps({
-              'title': f'{os.environ[\"HEAD\"]} -> {os.environ[\"BASE\"]}',
+              'title': os.environ['HEAD'] + ' -> ' + os.environ['BASE'],
               'head':  os.environ['HEAD'],
               'base':  os.environ['BASE'],
               'body':  'Automated PR from CI pipeline.',
           }))
-          ")
-          curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+          PYEOF
+          RESP=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "$PR_BODY""
+            -d @/tmp/pr_body.json)
+          if echo "$RESP" | grep -q '"id"'; then
+            echo "PR opened for $HEAD -> $BASE"
+          else
+            echo "::warning::PR creation failed: $RESP"
+            exit 1
+          fi"
