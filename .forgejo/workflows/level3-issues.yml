@@ -412,6 +412,48 @@ jobs:
             echo "AI produced no changes; nothing to commit."
           fi
 
+      # Open issue-N -> devops PR directly from this run. We don't
+      # rely on the forgejo-actions user's push re-triggering the
+      # workflow via 'push' (Forgejo Actions blocks that to prevent
+      # recursion), so the PR creation has to happen here. The
+      # separate build-iterate step (which runs on push events) is
+      # left in place for non-AI pushes (e.g., a human iterating on
+      # the issue branch).
+      - name: Open PR issue-N -> devops
+        if: success()
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          BRANCH="${{ needs.triage.outputs.branch_name }}"
+          BASE="$DEVOPS_BRANCH"
+          EXISTING=$(curl -s \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$BRANCH&base=$BASE" \
+            -H "Authorization: token $FORGEJO_TOKEN")
+          COUNT=$(echo "$EXISTING" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+          if [ "$COUNT" -gt 0 ]; then
+            echo "PR already open for $BRANCH -> $BASE - skipping."
+            exit 0
+          fi
+          PR_BODY=$(BRANCH="$BRANCH" BASE="$BASE" ISSUE="${{ github.event.issue.number }}" python3 -c "
+          import os, json
+          print(json.dumps({
+              'title': os.environ['BRANCH'] + ' -> ' + os.environ['BASE'],
+              'head':  os.environ['BRANCH'],
+              'base':  os.environ['BASE'],
+              'body':  'Auto-implements #' + os.environ['ISSUE'] + '.\\n\\nOpen this PR to merge the AI-generated fix.',
+          }))
+          ")
+          RESP=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$PR_BODY")
+          if echo "$RESP" | grep -q '"id"'; then
+            echo "PR opened for $BRANCH -> $BASE"
+          else
+            echo "::warning::PR creation failed: $RESP"
+          fi
+
   build-iterate:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
