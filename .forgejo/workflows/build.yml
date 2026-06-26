@@ -19,6 +19,7 @@ env:
   OLLAMA_MODEL: minimax-m2.7:cloud
   BOT_NAME: devops-bot
   BOT_EMAIL: devops-bot@akinus21.com
+  HELPERS: .forgejo/workflows/_helpers.py
 
 jobs:
   # ============================================================
@@ -104,61 +105,77 @@ jobs:
       - name: AI-fix on failure
         if: failure()
         run: |
+          set -uo pipefail
+
           LOG=$(tail -n 100 /tmp/build.log 2>/dev/null | head -c 3000 || echo "No build log.")
 
+          # Build payload safely via Python — avoids quoting issues with multi-line log content.
+          python3 - << 'PYEOF'
+          import json, os
+          log = open("/tmp/build.log", "rb").read()[-3000:].decode("utf-8", errors="replace")
+          payload = {
+              "model":  os.environ["OLLAMA_MODEL"],
+              "stream": False,
+              "prompt": (
+                  "Fix this build failure. Reply ONLY with JSON: "
+                  "{\"changes\": [{\"file\": \"path\", \"operation\": \"create|modify|delete\", "
+                  "\"content\": \"...\"}]}\n\nLog:\n" + log
+              ),
+          }
+          with open("/tmp/ollama_fix_payload.json", "w") as f:
+              f.write(json.dumps(payload))
+          PYEOF
+
+          # Retry up to 5 times. Fail fast on explicit {"error": ...} responses.
+          SUCCESS=0
           for i in $(seq 1 5); do
             echo "Ollama attempt $i/5"
-            PAYLOAD=$(python3 -c "
-          import json, sys
-          log = sys.stdin.read()
-          print(json.dumps({
-              'model': '${{ env.OLLAMA_MODEL }}',
-              'stream': False,
-              'prompt': 'Fix this build failure. Reply ONLY with JSON: {\"changes\": [{\"file\": \"path\", \"operation\": \"create|modify|delete\", \"content\": \"...\"}]}\n\nLog:\n' + log,
-          }))
-          " <<< "$LOG")
+            HTTP_CODE=$(curl -s -o /tmp/ollama_fix_resp.json -w "%{http_code}" \
+              -X POST "$OLLAMA_BASE_URL" \
+              -H "Content-Type: application/json" \
+              -d @/tmp/ollama_fix_payload.json || echo "000")
 
-            RESPONSE=$(curl -s -X POST "${{ env.OLLAMA_BASE_URL }}" \
-              -H "Content-Type: application/json" -d "$PAYLOAD")
+            if [ "$HTTP_CODE" != "200" ]; then
+              echo "attempt $i: HTTP $HTTP_CODE, retrying in 30s"
+              sleep 30
+              continue
+            fi
 
-            if echo "$RESPONSE" | grep -q '"response"'; then
-              echo "$RESPONSE" > /tmp/ollama_fix.json
+            if grep -q '"error"' /tmp/ollama_fix_resp.json && ! grep -q '"response"' /tmp/ollama_fix_resp.json; then
+              echo "attempt $i: Ollama returned error envelope, retrying in 30s"
+              cat /tmp/ollama_fix_resp.json
+              sleep 30
+              continue
+            fi
+
+            if grep -q '"response"' /tmp/ollama_fix_resp.json; then
+              SUCCESS=1
               break
             fi
+
+            echo "attempt $i: no 'response' field, retrying in 30s"
             sleep 30
           done
 
-          python3 << 'PYEOF'
-          import json, re, os, sys
-          try:
-              data = json.load(open("/tmp/ollama_fix.json"))
-              text = data.get("response", "")
-              m = re.search(r"\{.*\}", text, re.DOTALL)
-              if not m:
-                  print("No JSON found in Ollama response."); sys.exit(0)
-              fix = json.loads(m.group())
-              for c in fix.get("changes", []):
-                  fp = c.get("file", "").strip()
-                  op = c.get("operation", "")
-                  if not fp:
-                      continue
-                  if op in ("create", "modify"):
-                      os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
-                      open(fp, "w").write(c.get("content", ""))
-                      print(f"Applied {op}: {fp}")
-                  elif op == "delete" and os.path.exists(fp):
-                      os.remove(fp)
-                      print(f"Deleted: {fp}")
-          except Exception as e:
-              print(f"AI-fix error: {e}", file=sys.stderr)
-          PYEOF
+          if [ "$SUCCESS" -ne 1 ]; then
+            echo "AI-fix: gave up after 5 attempts, no usable response from Ollama."
+            exit 0   # don't fail the job — we still want the human to see the original failure
+          fi
 
-          git config user.name  "${{ env.BOT_NAME }}"
-          git config user.email "${{ env.BOT_EMAIL }}"
+          # Apply the changes via the shared helper. Exits non-zero if no changes applied.
+          if ! python3 "$HELPERS" apply /tmp/ollama_fix_resp.json; then
+            echo "AI-fix: parser found no usable changes; nothing to commit."
+            exit 0
+          fi
+
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
           git add -A
           if ! git diff --staged --quiet; then
-            git commit -m "fix: AI-suggested build fix ${{ env.SKIP_MARKER }}"
+            git commit -m "fix: AI-suggested build fix $SKIP_MARKER"
             git push
+          else
+            echo "AI-fix: no staged changes after apply, skipping commit."
           fi
 
   # ============================================================

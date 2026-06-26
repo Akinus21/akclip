@@ -20,20 +20,20 @@ akclip/
 ├── Cargo.toml                # Crate metadata, version, dependencies
 ├── README.md                 # User documentation
 ├── AGENTS.md                 # This file – agent instructions
-├── .github/                  # CI/CD workflows and scripts
+├── .gitignore                # Excludes /target, *.log, scratch files
+├── .forgejo/                 # CI/CD workflows
 │   └── workflows/
-│       └── ci.yml           # GitHub Actions CI (cargo build --release)
-├── .secrets                  # Symlinked to /home/akinus/dockge-stacks/dev-stack/.secrets
-├── src/
-│   ├── main.rs               # CLI entry point
-│   └── clipboard/
-│       ├── mod.rs            # Public interface
-│       ├── macos.rs          # macOS implementation
-│       ├── linux.rs          # Linux implementation
-│       └── windows.rs        # Windows implementation
-└── scripts/
-    ├── fix.js                # Automated fix helper (used by CI)
-    └── parse.js              # Parses AI‑generated responses
+│       ├── build.yml         # Build, test, AI-fix, release, brew-tap, tidy
+│       ├── issue-handler.yml # Triage new/edited issues, auto-fix via Ollama
+│       └── _helpers.py       # Shared Python parser/apply-changes (used by both)
+├── Formula/                  # Homebrew formula (auto-updated by build.yml)
+└── src/
+    ├── main.rs               # CLI entry point
+    └── clipboard/
+        ├── mod.rs            # Public interface
+        ├── macos.rs          # macOS implementation
+        ├── linux.rs          # Linux implementation
+        └── windows.rs        # Windows implementation
 ```
 
 ## Build System

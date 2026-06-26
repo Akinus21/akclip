@@ -1,0 +1,12 @@
+# Rust
+/target/
+
+# CI / build scratch files
+*.log
+detected_file.txt
+ollama_raw_output.txt
+
+# Editor / OS
+.DS_Store
+*.swp
+*~
