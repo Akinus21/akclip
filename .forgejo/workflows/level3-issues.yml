@@ -2,7 +2,7 @@ name: Level 3 — Issues
 
 on:
   issues:
-    types: [opened, edited]
+    types: [opened, edited, labeled, unlabeled]
   push:
     branches: ['issue-*']
 
@@ -26,8 +26,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
-  triage:
+  label_check:
     if: github.event_name == 'issues'
+    runs-on: ubuntu-latest
+    outputs:
+      relevant: ${{ steps.check.outputs.relevant }}
+    steps:
+      - name: Check labels (only auto-fix bug/enhancement)
+        id: check
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          ISSUE_NUMBER="${{ github.event.issue.number }}"
+          ISSUE_JSON=$(curl -s \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" \
+            -H "Authorization: token $FORGEJO_TOKEN")
+          LABELS=$(echo "$ISSUE_JSON" | python3 -c "
+          import sys, json
+          try:
+              d = json.load(sys.stdin)
+              print(','.join(l['name'] for l in d.get('labels', [])))
+          except Exception:
+              print('')
+          ")
+          echo "issue #$ISSUE_NUMBER labels: ${LABELS:-<none>}"
+          case ",$LABELS," in
+            *,bug,*|*,enhancement,*)
+              echo "relevant=true" >> "$GITHUB_OUTPUT"
+              echo "issue has bug/enhancement label - proceeding"
+              ;;
+            *)
+              echo "relevant=false" >> "$GITHUB_OUTPUT"
+              echo "issue lacks bug/enhancement label - skipping triage"
+              ;;
+          esac
+
+  triage:
+    needs: label_check
+    if: github.event_name == 'issues' && needs.label_check.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     outputs:
       action: ${{ steps.analyze.outputs.action }}

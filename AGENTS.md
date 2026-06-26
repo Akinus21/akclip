@@ -21,11 +21,14 @@ The pipeline is split across three workflow files, each scoped to one branch lay
 ### Level 3 — Issues (`.forgejo/workflows/level3-issues.yml`)
 Triggers on `issues: [opened, edited]` and `push.branches: ['issue-*']`.
 
-- **triage** — sends issue title + body + all comments to Ollama. Expects `{action: fix|comment|skip, branch_name}`.
+- **label_check** — only the issues with a `bug` or `enhancement` label are eligible for auto-fix. Returns `relevant=true|false`.
+- **triage** — runs only when `label_check.relevant=true`. Sends issue title + body + all comments to Ollama. Expects `{action: fix|comment|skip, branch_name}`.
 - **comment** — posts acknowledgement when action is `comment`.
 - **create-fix-branch** — when action is `fix`: creates `issue-N` branched off `devops`, sends full issue + codebase context payload (built by `_helpers.py ctx`) to Ollama, applies the AI's `changes` via `_helpers.py apply`. Supports one follow-up round-trip if Ollama asks for more files via `request_files`. Commits with `[release-bot-skip]` and pushes.
 - **build-iterate** — runs on push to `issue-*` branches: build + test, AI-fix retry loop (3 attempts) on failure.
 - **create-pr** — opens `issue-N → devops` PR (idempotent).
+
+Issue events listened for: `opened`, `edited`, `labeled`, `unlabeled`. Adding/removing a `bug` or `enhancement` label re-runs triage.
 
 ### Level 2 — Devops (`.forgejo/workflows/level2-devops.yml`)
 Triggers on `push.branches: ['devops']`.
