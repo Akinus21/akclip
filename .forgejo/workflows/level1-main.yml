@@ -482,6 +482,11 @@ jobs:
             echo "asset uploaded: $ASSET_NAME"
           fi
 
+          # Brief pause to let Forgejo commit the release row before
+          # downstream jobs (bottles, formula-update) try to attach.
+          # Without this the asset upload returns 500.
+          sleep 2
+
           {
             echo "asset_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$ASSET_NAME"
             echo "release_id=$RELEASE_ID"
@@ -610,7 +615,6 @@ jobs:
 
           SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
           echo "x86_64_linux sha256: $SHA"
-          echo "DEBUG bottle upload URL: $GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME"
 
           curl -fsS -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
