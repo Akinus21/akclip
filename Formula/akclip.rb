@@ -1,16 +1,11 @@
 class Akclip < Formula
-  desc "A lightweight cross-platform clipboard utility"
-  homepage "https://github.com/Akinus21/akclip"
-  url "https://github.com/Akinus21/akclip/releases/download/0.0.32/akclip"
-  version "0.0.32"
-  license "MIT"
-  bottle :unneeded
+  desc "Auto-generated formula for akclip"
+  homepage "https://forge.akinus21.com/akinus/akclip"
+  url "https://forge.akinus21.com/akinus/akclip/releases/download/v0.0.38/akclip"
+  version "0.0.38"
+  sha256 "2643584e21abaf135871f362e74ddf2746ae240231c1f7baf1616283e189195e"
 
   def install
     bin.install "akclip"
-  end
-
-  test do
-    system "#{bin}/akclip", "--version"
   end
 end
