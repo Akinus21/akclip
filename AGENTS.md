@@ -18,44 +18,107 @@ It provides a single binary (`akclip`) that can be installed via Homebrew, Docke
 
 The pipeline is split across three workflow files, each scoped to one branch layer. Push events route to the right workflow by branch filter; no runtime branch-type detection.
 
+The workflows are **language-aware** (Rust / Go / Node / Python) and **configurable** via Forgejo repo variables (Settings → Actions → Variables). See [Configuration](#configuration-via-repo-variables) below.
+
 ### Level 3 — Issues (`.forgejo/workflows/level3-issues.yml`)
-Triggers on `issues: [opened, edited]` and `push.branches: ['issue-*']`.
+Triggers on `issues: [opened, edited, labeled, unlabeled]` and `push.branches: ['<ISSUE_PREFIX>*']`.
 
 - **label_check** — only the issues with a `bug` or `enhancement` label are eligible for auto-fix. Returns `relevant=true|false`.
-- **triage** — runs only when `label_check.relevant=true`. Sends issue title + body + all comments to Ollama. Expects `{action: fix|comment|skip, branch_name}`.
+- **triage** — runs only when `label_check.relevant=true`. Sends issue title + body + all comments to Ollama. Expects `{action: fix|comment|skip, branch_name, reason}`.
 - **comment** — posts acknowledgement when action is `comment`.
-- **create-fix-branch** — when action is `fix`: creates `issue-N` branched off `devops`, sends full issue + codebase context payload (built by `_helpers.py ctx`) to Ollama, applies the AI's `changes` via `_helpers.py apply`. Supports one follow-up round-trip if Ollama asks for more files via `request_files`. Commits with `[release-bot-skip]` and pushes.
-- **build-iterate** — runs on push to `issue-*` branches: build + test, AI-fix retry loop (3 attempts) on failure.
-- **create-pr** — opens `issue-N → devops` PR (idempotent).
-
-Issue events listened for: `opened`, `edited`, `labeled`, `unlabeled`. Adding/removing a `bug` or `enhancement` label re-runs triage.
+- **skip-notify** — when action is `skip`, posts a comment on the issue with the AI's `reason` so the user understands why nothing happened.
+- **create-fix-branch** — when action is `fix`: creates `<ISSUE_PREFIX>N` branched off `<DEVOPS_BRANCH>`, sends full issue + codebase context payload (built by `_helpers.py ctx`) to Ollama, applies the AI's `changes` via `_helpers.py apply`. Supports one follow-up round-trip if Ollama asks for more files via `request_files`. Commits with the configured skip marker and pushes.
+- **build-iterate** — runs on push to `<ISSUE_PREFIX>*` branches: build + test, AI-fix retry loop (3 attempts) on failure.
+- **create-pr** — opens `<ISSUE_PREFIX>N → <DEVOPS_BRANCH>` PR (idempotent).
 
 ### Level 2 — Devops (`.forgejo/workflows/level2-devops.yml`)
-Triggers on `push.branches: ['devops']`.
+Triggers on `push.branches: ['<DEVOPS_BRANCH>']`.
 
-- **build-iterate** — same shape: build + test, 3-attempt AI-fix loop.
-- **create-pr** — opens `devops → main` PR.
+- **detect / build-iterate** — language-aware build + test, 3-attempt AI-fix loop.
+- **create-pr** — opens `<DEVOPS_BRANCH> → <MAIN_BRANCH>` PR.
 - **close-merged-issue** — scans commits on this branch for `Fixes #N` / `Closes #N` markers, comments + closes each referenced issue.
 
 ### Level 1 — Main (`.forgejo/workflows/level1-main.yml`)
-Triggers on `push.branches: ['main']`.
+Triggers on `push.branches: ['<MAIN_BRANCH>']`.
 
-- **build-iterate** — skipped if latest commit has `[release-bot-skip]` (avoids redundant builds on bump commits). Otherwise: build + test, 3-attempt AI-fix loop.
-- **release** — needs successful build. **Bumps `Cargo.toml` first, commits + pushes with `[release-bot-skip]`, then cuts the release on the new commit.** This prevents the recursive loop where bump pushes used to trigger another release. Tag format: `v<version>` (e.g. `v0.0.37`), not commit SHA. Homebrew formula updated in the same job, gated by `vars.BREW_TAP_ENABLED == 'true'`.
-- **tidy** — needs successful release. Deletes orphaned `issue-*` branches (issue closed, no open PR). Toggles `stale` label on `bug`/`enhancement` issues older than 30 days.
+- **detect** — single source of truth for language / binary name / version. All other jobs depend on it.
+- **build-iterate** — skipped if latest commit has the skip marker (avoids redundant builds on bump commits). Otherwise: build + test, 3-attempt AI-fix loop.
+- **release** — needs successful build. **Bumps the version file first, commits + pushes with the skip marker, then cuts the release on the new commit.** Tag format: `v<version>` (e.g. `v0.0.37`), not commit SHA.
+- **bottles** — needs release. Builds precompiled Linux bottles for `x86_64` (native) and `arm64` (cross-compiled via `gcc-aarch64-linux-gnu`), uploads them as release assets. Only runs for languages with a single binary artifact (Rust, Go).
+- **formula-update** — needs release + bottles. Renders `Formula/<bin>.rb` with explicit `root_url` and per-platform sha256s, commits in-repo with the skip marker, optionally syncs to an external tap repo (`vars.BREW_TAP_REPO`).
+- **tidy** — needs release + bottles. Deletes orphaned `<ISSUE_PREFIX>*` branches (issue closed, no open PR). Toggles `stale` label on `bug`/`enhancement` issues older than 30 days.
 
 ### Shared helper — `.forgejo/workflows/_helpers.py`
 Python utility used by all three workflows. Subcommands:
 - `parse <resp.json>` — unwraps Ollama `{"response": "..."}` envelope, strips `\`\`\`json` fences, finds balanced JSON.
 - `apply <resp.json>` — applies `{"changes": [...]}` to disk; reports `request_files` on stderr if the model asked for more context.
 - `ctx [root]` — emits codebase context payload: file tree + inlined small files (under 8 KB by default). Large files listed by path for follow-up `request_files`.
+- `ctx [root]` — emits codebase context payload: file tree + inlined small files (under 8 KB by default). Large files listed by path for follow-up `request_files`.
 
 ### Recursion guard
-The `[release-bot-skip]` marker on commit messages causes:
+The `[release-bot-skip]` marker (configurable via `vars.SKIP_MARKER`) on commit messages causes:
 - `build-iterate` in level 1 to skip entirely.
 - `release` in level 1 to skip entirely.
 
 So when level 1's release job pushes the bump commit, the resulting CI run is a no-op for that workflow.
+
+## Configuration via repo variables
+
+All knobs are Forgejo repo variables (Settings → Actions → Variables). Every variable has a sensible default baked into the workflow, so the pipeline runs out-of-the-box with zero configuration.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OLLAMA_BASE_URL` | `https://ollama.akinus21.com/api/generate` | Ollama `/api/generate` endpoint |
+| `OLLAMA_MODEL` | `minimax-m2.7:cloud` | Model name |
+| `BOT_NAME` | `devops-bot` | Git committer name for bot commits |
+| `BOT_EMAIL` | `devops-bot@akinus21.com` | Git committer email |
+| `SKIP_MARKER` | `[release-bot-skip]` | Commit message marker that suppresses release/build-iterate |
+| `MAIN_BRANCH` | `main` | Production / release branch |
+| `DEVOPS_BRANCH` | `devops` | Staging branch |
+| `ISSUE_BRANCH_PREFIX` | `issue-` | Prefix for AI-generated issue branches |
+| `BREW_TAP_ENABLED` | `false` | Enable formula + bottle updates |
+| `BREW_TAP_REPO` | _(empty)_ | `owner/name` of your Homebrew tap |
+| `BREW_TAP_BRANCH` | `main` | Tap branch |
+| `SOURCE_BIN_NAME` | _(auto)_ | Override the auto-detected binary name |
+
+## Reusing the pipeline on another project
+
+The four files plus `install.sh` make the pipeline plug-and-play:
+
+```bash
+# Install into an existing local repo
+./install.sh /path/to/another-project
+
+# Install into a remote repo (will clone, copy files, commit, push)
+./install.sh git@forge.akinus21.com:owner/another-project.git
+
+# Optionally write a Homebrew formula stub
+WITH_FORMULA=1 ./install.sh /path/to/another-project
+
+# Customize branch names
+DEV_BRANCH=staging MAIN_BRANCH=production ./install.sh /path/to/another-project
+```
+
+The installer:
+1. Clones (or uses existing) the target repo.
+2. Creates `<DEVOPS_BRANCH>` if missing.
+3. Copies `.forgejo/workflows/{level1-main,level2-devops,level3-issues,_helpers}.{yml,py}`.
+4. Optionally writes a `Formula/<name>.rb` stub (with `WITH_FORMULA=1`).
+5. Commits and pushes to `<DEVOPS_BRANCH>`.
+
+After install, configure repo variables and the secret `FORGEJO_TOKEN` in the target repo's Forgejo UI.
+
+### Language support
+
+The workflows auto-detect Rust, Go, Node, and Python from the presence of `Cargo.toml`, `go.mod`, `package.json`, `pyproject.toml` / `setup.py`. For other languages the build steps log a "no build configured" message and skip — add support by extending the `case` statements in `level1-main.yml` (and the matching steps in level2 / level3).
+
+The version-source dispatch reads from:
+- Rust: `Cargo.toml`
+- Node: `package.json`
+- Python: `pyproject.toml`
+- Go / other: skipped (no version bump)
+
+Binary name is auto-detected from the same sources.
 
 ## Key Files & Directories
 ```
@@ -63,10 +126,11 @@ akclip/
 ├── Cargo.toml                # Crate metadata, version, dependencies
 ├── README.md                 # User documentation
 ├── AGENTS.md                 # This file – agent instructions
+├── install.sh                # Installer for reusing the pipeline on other repos
 ├── .gitignore                # Excludes /target, *.log, scratch files
 ├── .forgejo/                 # CI/CD workflows (3-level architecture)
 │   └── workflows/
-│       ├── level1-main.yml       # Level 1: build, release (bump+cut), tidy
+│       ├── level1-main.yml       # Level 1: build, release (bump+cut), bottles, formula, tidy
 │       ├── level2-devops.yml     # Level 2: build, PR to main, close-merged-issue
 │       ├── level3-issues.yml     # Level 3: triage, auto-fix, build, PR to devops
 │       └── _helpers.py           # Shared Python helper (parse/apply/ctx)

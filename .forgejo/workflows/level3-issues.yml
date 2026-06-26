@@ -4,20 +4,29 @@ on:
   issues:
     types: [opened, edited, labeled, unlabeled]
   push:
-    branches: ['issue-*']
+    branches: [${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}*]
 
+# See level1-main.yml for the full list of supported vars.
+# This workflow uses:
+#   ISSUE_BRANCH_PREFIX - prefix for AI-generated branches
+#                         (default: issue-)
+#   DEVOPS_BRANCH       - base branch the issue branch forks from
+#                         (default: devops)
+#   BOT_NAME / BOT_EMAIL - identity for AI-authored commits
+#
 env:
-  OLLAMA_BASE_URL: https://ollama.akinus21.com/api/generate
-  OLLAMA_MODEL: minimax-m2.7:cloud
-  BOT_NAME: devops-bot
-  BOT_EMAIL: devops-bot@akinus21.com
-  SKIP_MARKER: "[release-bot-skip]"
-  HELPERS: .forgejo/workflows/_helpers.py
-  BASE_BRANCH: devops
+  OLLAMA_BASE_URL:       ${{ vars.OLLAMA_BASE_URL || 'https://ollama.akinus21.com/api/generate' }}
+  OLLAMA_MODEL:          ${{ vars.OLLAMA_MODEL || 'minimax-m2.7:cloud' }}
+  BOT_NAME:              ${{ vars.BOT_NAME || 'devops-bot' }}
+  BOT_EMAIL:             ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+  SKIP_MARKER:           ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
+  DEVOPS_BRANCH:         ${{ vars.DEVOPS_BRANCH || 'devops' }}
+  ISSUE_BRANCH_PREFIX:   ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
+  HELPERS:               .forgejo/workflows/_helpers.py
 
 concurrency:
   # Issue events: group per-issue so concurrent issue activity doesn't cancel.
-  # Push events to issue-*: group per-branch so a fast follow-up push cancels
+  # Push events: group per-branch so a fast follow-up push cancels
   # the previous in-progress build/iterate run.
   group: >-
     level3-${{ github.event_name == 'push' &&
@@ -76,16 +85,19 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
-      - name: Build prompt with full issue + comments
-        id: prep
+      - name: Build prompt (unified)
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          ISSUE_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
         run: |
           set -euo pipefail
-          ISSUE_NUMBER="${{ github.event.issue.number }}"
-          ISSUE_TITLE=$(jq -r .title "$GITHUB_EVENT_PATH")
-          ISSUE_BODY=$(jq -r .body "$GITHUB_EVENT_PATH")
           COMMENTS_JSON=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
-            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" || echo "[]")
+            -H "Authorization: token $FORGEJO_TOKEN" || echo "[]")
+          export COMMENTS_TEXT
           COMMENTS_TEXT=$(echo "$COMMENTS_JSON" | python3 -c "
           import sys, json
           data = json.load(sys.stdin)
@@ -97,31 +109,36 @@ jobs:
                   print(b)
                   print()
           ")
-          python3 - <<'PYEOF' > /tmp/triage_prompt.txt
-          import os, json
-          print("Analyze this GitHub issue and decide whether to auto-fix it.\n")
-          print("# Issue title\n" + os.environ.get("ISSUE_TITLE", "") + "\n")
-          print("# Issue body\n" + os.environ.get("ISSUE_BODY", "") + "\n")
-          print("# Comments\n" + (os.environ.get("COMMENTS_TEXT") or "(none)") + "\n")
-          print("Return ONLY JSON with three keys:")
-          print("  action: one of \"fix\", \"comment\", or \"skip\"")
-          print("  branch_name: must match ^issue-[0-9]+$ (use issue-N where N is the issue number)")
-          print("  reason: one short sentence explaining the decision\n")
-          print("Decision rules:")
-          print("- Use \"fix\" if the issue describes a concrete bug or enhancement")
-          print("  in this repository's source code that an automated patch can address.")
-          print("- Use \"comment\" if it is a question, usage help, or needs clarification.")
-          print("- Use \"skip\" only if the issue is spam, off-topic for this repo,")
-          print("  or reports a problem in another repository / system that this")
-          print("  repo cannot fix.")
+
+          ISSUE_TITLE="$ISSUE_TITLE" \
+          ISSUE_BODY="$ISSUE_BODY" \
+          COMMENTS_TEXT="$COMMENTS_TEXT" \
+          ISSUE_PREFIX="$ISSUE_PREFIX" \
+          python3 - > /tmp/triage_prompt.txt <<'PYEOF'
+          import os
+          title = os.environ.get('ISSUE_TITLE', '')
+          body = os.environ.get('ISSUE_BODY', '')
+          comments = os.environ.get('COMMENTS_TEXT', '') or '(none)'
+          prefix = os.environ.get('ISSUE_PREFIX', 'issue-')
+          print('Analyze this GitHub issue and decide whether to auto-fix it.\n')
+          print('# Issue title\n' + title + '\n')
+          print('# Issue body\n' + body + '\n')
+          print('# Comments\n' + comments + '\n')
+          print('Return ONLY JSON with three keys:')
+          print('  action: one of "fix", "comment", or "skip"')
+          print('  branch_name: must match ^' + prefix + r'[0-9]+$ (use ' + prefix + 'N where N is the issue number)')
+          print('  reason: one short sentence explaining the decision\n')
+          print('Decision rules:')
+          print('- Use "fix" if the issue describes a concrete bug or enhancement')
+          print('  in this repository\'s source code that an automated patch can address.')
+          print('- Use "comment" if it is a question, usage help, or needs clarification.')
+          print('- Use "skip" only if the issue is spam, off-topic for this repo,')
+          print('  or reports a problem in another repository / system that this')
+          print('  repo cannot fix.')
           print()
-          print("When unsure between \"fix\" and \"comment\", prefer \"fix\" and let")
-          print("the apply stage reject it if the model produces nothing useful.")
+          print('When unsure between "fix" and "comment", prefer "fix" and let')
+          print('the apply stage reject it if the model produces nothing useful.')
           PYEOF
-        env:
-          ISSUE_TITLE: ${{ github.event.issue.title }}
-          ISSUE_BODY: ${{ github.event.issue.body }}
-          COMMENTS_TEXT: ${{ steps.prep.outputs.comments }}
 
       - name: Call Ollama
         id: analyze
@@ -146,12 +163,13 @@ jobs:
         run: |
           set -euo pipefail
           ISSUE_NUMBER="${{ github.event.issue.number }}"
+          PREFIX="$ISSUE_BRANCH_PREFIX"
           DECISION=$(python3 "$HELPERS" parse /tmp/triage_resp.json || echo "{}")
           ACTION=$(echo "$DECISION" | python3 -c "import sys,json; print(json.load(sys.stdin).get('action','skip'))")
           BRANCH=$(echo "$DECISION" | python3 -c "import sys,json; v=json.load(sys.stdin).get('branch_name',''); print(v)")
           REASON=$(echo "$DECISION" | python3 -c "import sys,json; print(json.load(sys.stdin).get('reason',''))")
-          if ! echo "$BRANCH" | grep -qE '^issue-[0-9]+$'; then
-            BRANCH="issue-$ISSUE_NUMBER"
+          if ! echo "$BRANCH" | grep -qE "^${PREFIX}[0-9]+\$"; then
+            BRANCH="${PREFIX}${ISSUE_NUMBER}"
           fi
           if [ "$ACTION" != "fix" ] && [ "$ACTION" != "comment" ] && [ "$ACTION" != "skip" ]; then
             ACTION="skip"
@@ -218,22 +236,24 @@ jobs:
         run: |
           set -euo pipefail
           BRANCH="${{ needs.triage.outputs.branch_name }}"
-          git fetch origin "$BASE_BRANCH" 2>/dev/null || true
-          git checkout -b "$BRANCH" "origin/$BASE_BRANCH" 2>/dev/null \
+          git fetch origin "$DEVOPS_BRANCH" 2>/dev/null || true
+          git checkout -b "$BRANCH" "origin/$DEVOPS_BRANCH" 2>/dev/null \
             || git checkout -b "$BRANCH"
 
       - name: Build prompt with full issue + codebase context
         env:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
         run: |
           set -euo pipefail
-          ISSUE_NUMBER="${{ github.event.issue.number }}"
           COMMENTS_JSON=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
-            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" || echo "[]")
-          COMMENTS_TEXT=$(echo "$COMMENTS_JSON" | COMMENTS_PATH=/dev/stdin python3 -c "
-          import os, json, sys
+            -H "Authorization: token $FORGEJO_TOKEN" || echo "[]")
+          export COMMENTS_TEXT
+          COMMENTS_TEXT=$(echo "$COMMENTS_JSON" | python3 -c "
+          import sys, json
           data = json.load(sys.stdin)
           for i, c in enumerate(data, 1):
               u = (c.get('user') or {}).get('login', 'unknown')
@@ -243,17 +263,16 @@ jobs:
                   print(b)
                   print()
           ")
+
           CTX=$(python3 "$HELPERS" ctx . --max-inline 8192 --max-total 200000)
 
-          # Write prompt via Python with environment variables. Avoid heredocs
-          # inside YAML literal blocks — indentation rules are tricky.
           cat > /tmp/build_fix_prompt.py << 'PYPROMPT'
           import os
           title = os.environ.get("ISSUE_TITLE", "")
           body = os.environ.get("ISSUE_BODY", "")
           comments = os.environ.get("COMMENTS_TEXT", "") or "(none)"
           ctx = os.environ.get("CTX", "")
-          print("You are fixing a GitHub issue in this Rust project. Produce the minimal,")
+          print("You are fixing a GitHub issue in this project. Produce the minimal,")
           print("correct change set as JSON.")
           print()
           print("=== Issue title ===")
@@ -269,13 +288,13 @@ jobs:
           print(ctx)
           print()
           print("=== Response format ===")
-          print("Return ONLY JSON with this exact shape:")
-          print("{")
+          print('Return ONLY JSON with this exact shape:')
+          print('{')
           print('  "changes": [')
           print('    {"file": "path/from/repo/root", "operation": "create|modify|delete", "content": "..."}')
-          print("  ],")
+          print('  ],')
           print('  "request_files": ["optional/paths/to/inline/next/round"]')
-          print("}")
+          print('}')
           print()
           print("Rules:")
           print("- Every file in 'changes' uses a path relative to the repository root.")
@@ -313,7 +332,6 @@ jobs:
         id: apply1
         run: |
           set -euo pipefail
-          # Capture stderr (where helper logs request_files) without losing exit status.
           ERR=$(python3 "$HELPERS" apply /tmp/fix_resp.json 2>&1 >/dev/null || true)
           REQ=$(echo "$ERR" | grep -oE 'request_files=\[[^]]*\]' || true)
           echo "needs_more_files=$REQ" >> "$GITHUB_OUTPUT"
@@ -331,8 +349,7 @@ jobs:
               try:
                   with open(fp, 'r', encoding='utf-8', errors='replace') as f:
                       body = f.read()
-                  import os as _os
-                  size = _os.path.getsize(fp)
+                  size = os.path.getsize(fp)
                   print(f'\n### {fp}  ({size} bytes)')
                   print('\`\`\`')
                   print(body.rstrip())
@@ -391,7 +408,26 @@ jobs:
           token: ${{ secrets.FORGEJO_TOKEN }}
 
       - name: Setup Rust
+        if: hashFiles('Cargo.toml') != ''
         uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Setup Go
+        if: hashFiles('go.mod') != ''
+        uses: https://github.com/actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Setup Node
+        if: hashFiles('package.json') != ''
+        uses: https://github.com/actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        if: hashFiles('pyproject.toml') != '' || hashFiles('setup.py') != ''
+        uses: https://github.com/actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
       - name: Detect language
         id: detect
@@ -436,7 +472,7 @@ jobs:
           for iter in 1 2 3; do
             echo "=== AI-fix iteration $iter ==="
 
-            python3 - > /tmp/fix_payload.json << 'PYEOF'
+            cat > /tmp/build_fix_payload.py << 'PYPROMPT'
           import json, os
           try:
               log = open("/tmp/build.log", "rb").read()[-3000:].decode("utf-8", errors="replace")
@@ -453,7 +489,8 @@ jobs:
               ),
           }
           print(json.dumps(payload))
-          PYEOF
+          PYPROMPT
+            python3 /tmp/build_fix_payload.py > /tmp/fix_payload.json
 
             for i in $(seq 1 5); do
               HTTP=$(curl -s -o /tmp/fix_resp.json -w "%{http_code}" \
@@ -476,13 +513,13 @@ jobs:
               git push
             fi
 
-            # Try rebuild
             set +e
             case "${{ steps.detect.outputs.language }}" in
               rust)   cargo build --release 2>&1 | tee /tmp/build.log ;;
               go)     go build ./... 2>&1 | tee /tmp/build.log ;;
               node)   npm run build 2>&1 | tee /tmp/build.log ;;
               python) pip install -e . -q 2>&1 | tee /tmp/build.log ;;
+              *)      exit 1 ;;
             esac
             BUILD_RC=$?
             set -e
@@ -505,7 +542,7 @@ jobs:
         run: |
           set -euo pipefail
           HEAD=$(echo "${{ github.ref }}" | sed 's|refs/heads/||')
-          BASE="$BASE_BRANCH"
+          BASE="$DEVOPS_BRANCH"
           EXISTING=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$HEAD&base=$BASE" \
             -H "Authorization: token $FORGEJO_TOKEN")

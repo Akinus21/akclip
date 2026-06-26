@@ -2,16 +2,22 @@ name: Level 2 — Devops
 
 on:
   push:
-    branches: ['devops']
+    branches: [${{ vars.DEVOPS_BRANCH || 'devops' }}]
 
+# See level1-main.yml for the full list of supported
+# vars.* keys. This workflow uses:
+#   DEVOPS_BRANCH  - source branch (default: devops)
+#   MAIN_BRANCH    - target branch for the PR (default: main)
+#
 env:
-  OLLAMA_BASE_URL: https://ollama.akinus21.com/api/generate
-  OLLAMA_MODEL: minimax-m2.7:cloud
-  BOT_NAME: devops-bot
-  BOT_EMAIL: devops-bot@akinus21.com
-  SKIP_MARKER: "[release-bot-skip]"
-  HELPERS: .forgejo/workflows/_helpers.py
-  BASE_BRANCH: main
+  OLLAMA_BASE_URL: ${{ vars.OLLAMA_BASE_URL || 'https://ollama.akinus21.com/api/generate' }}
+  OLLAMA_MODEL:    ${{ vars.OLLAMA_MODEL || 'minimax-m2.7:cloud' }}
+  BOT_NAME:        ${{ vars.BOT_NAME || 'devops-bot' }}
+  BOT_EMAIL:       ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+  SKIP_MARKER:     ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
+  DEVOPS_BRANCH:   ${{ vars.DEVOPS_BRANCH || 'devops' }}
+  MAIN_BRANCH:     ${{ vars.MAIN_BRANCH || 'main' }}
+  HELPERS:         .forgejo/workflows/_helpers.py
 
 concurrency:
   group: level2-${{ github.ref }}
@@ -27,7 +33,26 @@ jobs:
           token: ${{ secrets.FORGEJO_TOKEN }}
 
       - name: Setup Rust
+        if: hashFiles('Cargo.toml') != ''
         uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Setup Go
+        if: hashFiles('go.mod') != ''
+        uses: https://github.com/actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Setup Node
+        if: hashFiles('package.json') != ''
+        uses: https://github.com/actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        if: hashFiles('pyproject.toml') != '' || hashFiles('setup.py') != ''
+        uses: https://github.com/actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
       - name: Detect language
         id: detect
@@ -119,6 +144,7 @@ jobs:
               go)     go build ./... 2>&1 | tee /tmp/build.log ;;
               node)   npm run build 2>&1 | tee /tmp/build.log ;;
               python) pip install -e . -q 2>&1 | tee /tmp/build.log ;;
+              *)      exit 1 ;;
             esac
             BUILD_RC=$?
             set -e
@@ -140,8 +166,8 @@ jobs:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
         run: |
           set -euo pipefail
-          HEAD="devops"
-          BASE="$BASE_BRANCH"
+          HEAD="$DEVOPS_BRANCH"
+          BASE="$MAIN_BRANCH"
           EXISTING=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$HEAD&base=$BASE" \
             -H "Authorization: token $FORGEJO_TOKEN")
@@ -177,7 +203,7 @@ jobs:
         id: scan
         run: |
           set -euo pipefail
-          git log "$BASE_BRANCH..HEAD" --pretty=%B > /tmp/commits.txt || true
+          git log "$MAIN_BRANCH..HEAD" --pretty=%B > /tmp/commits.txt || true
           {
             echo "commits<<EOF"
             cat /tmp/commits.txt
@@ -191,6 +217,7 @@ jobs:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           REPO: ${{ github.repository }}
           COMMITS: ${{ steps.scan.outputs.commits }}
+          ISSUE_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
         run: |
           set -euo pipefail
           echo "=== Scanning commit messages for Fixes/Closes #N ==="
@@ -199,6 +226,7 @@ jobs:
           COMMITS="$COMMITS" \
           FORGEJO_TOKEN="$FORGEJO_TOKEN" \
           REPO="$REPO" \
+          ISSUE_PREFIX="$ISSUE_PREFIX" \
           python3 - << 'PYEOF'
           import os, re, sys, json, urllib.request, urllib.error
 
@@ -207,7 +235,6 @@ jobs:
           SERVER = os.environ.get('GITHUB_SERVER_URL', 'http://forgejo:3000')
           commits = os.environ.get('COMMITS', '')
 
-          # Match "Fixes #N", "Closes #N", "Resolves #N" (case-insensitive).
           issue_nums = sorted(set(int(m.group(1)) for m in re.finditer(
               r'(?i)\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)', commits
           )))
@@ -226,7 +253,7 @@ jobs:
                   with urllib.request.urlopen(req) as r:
                       return json.loads(r.read() or b'{}')
               except urllib.error.HTTPError as e:
-                  print(f"HTTP {e.code}: {method} {path}", file=sys.stderr)
+                  print(f"HTTP {e.code}: {method} {path}", file=__import__('sys').stderr)
                   return None
 
           for n in issue_nums:
@@ -237,14 +264,16 @@ jobs:
               if issue.get('state') == 'closed':
                   print(f"issue #{n} already closed")
                   continue
-              # Don't close PRs by accident — only real issues.
               if 'pull_request' in issue:
                   print(f"#{n} is a PR, skipping")
                   continue
 
-              body = (f"Closed automatically: merged into main via this PR. "
+              body = (f"Closed automatically: merged into $MAIN_BRANCH via this PR. "
                       f"See commit history for details.")
               api("POST", f"repos/{REPO}/issues/{n}/comments", {"body": body})
               ok = api("PATCH", f"repos/{REPO}/issues/{n}", {"state": "closed"})
               print(f"closed issue #{n}: {'ok' if ok else 'failed'}")
           PYEOF
+        env:
+          ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
+          MAIN_BRANCH: ${{ vars.MAIN_BRANCH || 'main' }}
