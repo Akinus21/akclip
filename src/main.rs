@@ -164,3 +164,41 @@ fn main() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    #[test]
+    fn test_read_env_var_some() {
+        env::set_var("AKCLIP_TEST_VAR", "test_value");
+        let result = read_env_var("AKCLIP_TEST_VAR");
+        assert_eq!(result, Some("test_value".to_string()));
+        env::remove_var("AKCLIP_TEST_VAR");
+    }
+
+    #[test]
+    fn test_read_env_var_none() {
+        env::remove_var("AKCLIP_NONEXISTENT_VAR");
+        let result = read_env_var("AKCLIP_NONEXISTENT_VAR");
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_print_version_output() {
+        // Capture stdout
+        let output = std::process::Command::new("cargo")
+            .args(["test", "--", "--nocapture", "test_print_version_output"])
+            .current_dir(".")
+            .output();
+        // Just verify print_version doesn't panic
+        print_version();
+    }
+
+    #[test]
+    fn test_print_help_output() {
+        // Just verify print_help doesn't panic
+        print_help();
+    }
+}
