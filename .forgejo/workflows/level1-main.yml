@@ -800,6 +800,7 @@ jobs:
           fi
 
       - name: Sync formula to external tap repo
+        continue-on-error: true
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           TAP_REPO:      ${{ vars.BREW_TAP_REPO }}
@@ -809,7 +810,7 @@ jobs:
           BOT_EMAIL:     ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          set -euo pipefail
+          set -uo pipefail  # NOT -e; we want to capture errors, not abort
           # Skip when BREW_TAP_REPO is unset/empty. (Step-level if:
           # with vars.X expressions doesn't reliably evaluate in
           # Forgejo Actions; check inside the script instead.)
@@ -820,10 +821,13 @@ jobs:
 
           TAP_DIR="/tmp/tap_work"
           rm -rf "$TAP_DIR"
-          git clone \
+          if ! git clone \
             -b "$TAP_BRANCH" \
             "https://akinus:${FORGEJO_TOKEN}@forge.akinus21.com/${TAP_REPO}.git" \
-            "$TAP_DIR"
+            "$TAP_DIR"; then
+            echo "::warning::Failed to clone tap repo; tap sync skipped"
+            exit 0
+          fi
 
           cp "Formula/$(echo $GITHUB_REPOSITORY | cut -d/ -f2).rb" "$TAP_DIR/Formula/"
 
@@ -832,8 +836,15 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add "Formula/"
           if ! git diff --staged --quiet; then
-            git commit -m "chore: update formula to v${VERSION} (with bottles)"
-            git push origin "$TAP_BRANCH"
+            if ! git commit -m "chore: update formula to v${VERSION} (with bottles)"; then
+              echo "::warning::commit failed; tap sync skipped"
+              exit 0
+            fi
+            if ! git push origin "$TAP_BRANCH"; then
+              echo "::warning::Push to tap rejected (likely forgejo-actions user not a collaborator on tap repo)"
+              echo "::warning::Tap must be synced manually or by an admin action"
+              exit 0
+            fi
             echo "synced formula to $TAP_REPO"
           else
             echo "no tap formula change"
