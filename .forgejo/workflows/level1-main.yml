@@ -752,25 +752,21 @@ jobs:
           BOT_NAME:   ${{ vars.BOT_NAME || 'devops-bot' }}
           BOT_EMAIL:  ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
         run: |
-          echo "DEBUG: VERSION=[$VERSION]"
-          echo "DEBUG: BOT_NAME=[$BOT_NAME]"
-          echo "DEBUG: BOT_EMAIL=[$BOT_EMAIL]"
-          echo "DEBUG: PWD=[$(pwd)]"
-          echo "DEBUG: ls Formula/:"
-          ls -la Formula/ 2>&1
-          echo "DEBUG: git config user:"
-          git config --list | grep -E "user\." | head
-          git config user.name  "$BOT_NAME"
-          git config user.email "$BOT_EMAIL"
-          git add Formula/
-          git status
-          if ! git diff --staged --quiet; then
-            echo "DEBUG: changes exist"
-            git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]" 2>&1
-            git push 2>&1
-          else
-            echo "no in-repo formula change"
-          fi
+          set +e
+          echo "DEBUG: A"
+          git config user.name  "test"
+          echo "DEBUG: B exit=$?"
+          git config user.email "test@test.com"
+          echo "DEBUG: C exit=$?"
+          git config --list 2>&1 | head -5
+          echo "DEBUG: D exit=$?"
+          ls Formula/ 2>&1
+          echo "DEBUG: E exit=$?"
+          git add Formula/ 2>&1
+          echo "DEBUG: F exit=$?"
+          git status 2>&1 | head -10
+          echo "DEBUG: G exit=$?"
+          echo "DEBUG: done"
 
       - name: Commit in-repo formula
         env:
