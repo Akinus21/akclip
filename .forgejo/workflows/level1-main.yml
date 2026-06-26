@@ -592,18 +592,11 @@ jobs:
       - name: Pack x86_64 bottle
         id: bottle_x86
         env:
-          VERSION:           ${{ needs.release.outputs.version }}
-          RELEASE_ID:        ${{ needs.release.outputs.release_id }}
-          TAG:               ${{ needs.release.outputs.tag }}
-          GITHUB_SERVER_URL: ${{ github.server_url }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          FORGEJO_TOKEN:     ${{ secrets.FORGEJO_TOKEN }}
+          VERSION: ${{ needs.release.outputs.version }}
+          TAG:     ${{ needs.release.outputs.tag }}
         run: |
           set -euo pipefail
           VERSION="$VERSION"
-          BOTTLE_NAME="akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz"
-          RELEASE_ID="$RELEASE_ID"
-
           BOT=/tmp/bottles/x86_64_linux
           if [ -f Formula/akclip.rb ]; then
             mkdir -p "$BOT/akclip/$VERSION/.brew"
@@ -611,57 +604,27 @@ jobs:
           fi
 
           cd "$BOT"
-          tar czf "/tmp/$BOTTLE_NAME" akclip
-
-          SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
+          tar czf "/tmp/akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz" akclip
+          SHA=$(sha256sum "/tmp/akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz" | awk '{print $1}')
           echo "x86_64_linux sha256: $SHA"
 
-          # Forgejo's release-assets API intermittently returns 500 for
-          # fresh releases. Retry up to 3 times with brief backoff.
-          ok=0
-          for i in 1 2 3; do
-            sleep $((i * 2))
-            HTTP=$(curl -s -o /tmp/upload_body.json -w "%{http_code}" \
-              -X POST \
-              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
-              -H "Authorization: token $FORGEJO_TOKEN" \
-              -H "Content-Type: application/octet-stream" \
-              --data-binary "@/tmp/$BOTTLE_NAME")
-            echo "bottle upload attempt $i: HTTP $HTTP"
-            if [ "$HTTP" = "201" ]; then
-              ok=1
-              break
-            fi
-            cat /tmp/upload_body.json 2>/dev/null
-            echo
-          done
-          if [ "$ok" != "1" ]; then
-            echo "bottle upload failed after 3 attempts"
-            exit 1
-          fi
-          echo "bottle uploaded: $BOTTLE_NAME"
+          # Stage for upload via the forgejo-release action.
+          mkdir -p /tmp/release_assets/x86_64_linux
+          cp "/tmp/akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz" \
+             "/tmp/release_assets/x86_64_linux/akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz"
 
-          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
           {
             echo "sha256=$SHA"
-            echo "url=$URL"
           } >> "$GITHUB_OUTPUT"
 
       - name: Pack arm64 bottle
         id: bottle_arm64
         env:
-          VERSION:           ${{ needs.release.outputs.version }}
-          RELEASE_ID:        ${{ needs.release.outputs.release_id }}
-          TAG:               ${{ needs.release.outputs.tag }}
-          GITHUB_SERVER_URL: ${{ github.server_url }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          FORGEJO_TOKEN:     ${{ secrets.FORGEJO_TOKEN }}
+          VERSION: ${{ needs.release.outputs.version }}
+          TAG:     ${{ needs.release.outputs.tag }}
         run: |
           set -euo pipefail
           VERSION="$VERSION"
-          BOTTLE_NAME="akclip-${VERSION}.arm64_linux.bottle.1.tar.gz"
-          RELEASE_ID="$RELEASE_ID"
-
           BOT=/tmp/bottles/arm64_linux
           if [ -f Formula/akclip.rb ]; then
             mkdir -p "$BOT/akclip/$VERSION/.brew"
@@ -669,40 +632,33 @@ jobs:
           fi
 
           cd "$BOT"
-          tar czf "/tmp/$BOTTLE_NAME" akclip
-
-          SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
+          tar czf "/tmp/akclip-${VERSION}.arm64_linux.bottle.1.tar.gz" akclip
+          SHA=$(sha256sum "/tmp/akclip-${VERSION}.arm64_linux.bottle.1.tar.gz" | awk '{print $1}')
           echo "arm64_linux sha256: $SHA"
 
-          curl -fsS -X POST \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
-            -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/$BOTTLE_NAME"
-          echo "bottle uploaded: $BOTTLE_NAME"
+          mkdir -p /tmp/release_assets/arm64_linux
+          cp "/tmp/akclip-${VERSION}.arm64_linux.bottle.1.tar.gz" \
+             "/tmp/release_assets/arm64_linux/akclip-${VERSION}.arm64_linux.bottle.1.tar.gz"
 
-          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
           {
             echo "sha256=$SHA"
-            echo "url=$URL"
           } >> "$GITHUB_OUTPUT"
-
-  # ============================================================
-  # formula-update: render Formula/<bin>.rb with the new bottle
-  # block and push to both this repo and the external tap.
-  # Skipped entirely if BREW_TAP_ENABLED != 'true'.
-  # ============================================================
 
       - name: Upload bottles via forgejo-release action
         env:
-          VERSION: ${{ needs.release.outputs.version }}
-          TAG:     ${{ needs.release.outputs.tag }}
+          TAG: ${{ needs.release.outputs.tag }}
         uses: https://code.forgejo.org/actions/forgejo-release@v2.13.1
         with:
           direction: upload
           release-dir: /tmp/release_assets
           tag: ${{ env.TAG }}
           token: ${{ secrets.FORGEJO_TOKEN }}
+
+  # ============================================================
+  # formula-update: render Formula/<bin>.rb with the new bottle
+  # block and push to both this repo and the external tap.
+  # Skipped entirely if BREW_TAP_ENABLED != 'true'.
+  # ============================================================
   formula-update:
     needs: [detect, release, bottles]
     if: |
