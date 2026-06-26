@@ -112,9 +112,19 @@ fn main() {
                 if output.status.success() {
                     println!("Clipboard set successfully");
                     exit(0);
+                } else {
+                    eprintln!(
+                        "Custom set command '{}' failed with exit code: {:?}",
+                        cmd,
+                        output.status.code()
+                    );
+                    exit(1);
                 }
             }
-            Err(_) => {}
+            Err(e) => {
+                eprintln!("Failed to execute custom set command '{}': {}", cmd, e);
+                exit(1);
+            }
         }
     }
 

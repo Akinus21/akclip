@@ -558,6 +558,13 @@ jobs:
         env:
           BIN_NAME: ${{ needs.detect.outputs.bin_name }}
           VERSION:  ${{ needs.release.outputs.version }}
+          # Cargo's aarch64-unknown-linux-gnu target looks for a
+          # linker named aarch64-unknown-linux-gnu-gcc, but Ubuntu's
+          # gcc-aarch64-linux-gnu package provides aarch64-linux-gnu-gcc.
+          # Point Cargo at the right binary via the target-specific env
+          # var; CC_AR / CC is also useful for some crates' build scripts.
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_CC: aarch64-linux-gnu-gcc
         run: |
           set -euo pipefail
           BIN="$BIN_NAME"
@@ -568,7 +575,7 @@ jobs:
               SRC="target/aarch64-unknown-linux-gnu/release/$BIN"
               ;;
             go)
-              CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+              CGO_ENABLED=0 CC=aarch64-linux-gnu-gcc \
                 go build -ldflags="-s -w" -o /tmp/bottle_arm64_bin "$BIN"
               SRC="/tmp/bottle_arm64_bin"
               ;;
