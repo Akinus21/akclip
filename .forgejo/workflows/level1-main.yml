@@ -586,10 +586,12 @@ jobs:
       - name: Pack x86_64 bottle
         id: bottle_x86
         env:
-          VERSION:    ${{ needs.release.outputs.version }}
-          RELEASE_ID: ${{ needs.release.outputs.release_id }}
-          TAG:        ${{ needs.release.outputs.tag }}
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          VERSION:           ${{ needs.release.outputs.version }}
+          RELEASE_ID:        ${{ needs.release.outputs.release_id }}
+          TAG:               ${{ needs.release.outputs.tag }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN:     ${{ secrets.FORGEJO_TOKEN }}
         run: |
           set -euo pipefail
           VERSION="$VERSION"
@@ -623,10 +625,12 @@ jobs:
       - name: Pack arm64 bottle
         id: bottle_arm64
         env:
-          VERSION:    ${{ needs.release.outputs.version }}
-          RELEASE_ID: ${{ needs.release.outputs.release_id }}
-          TAG:        ${{ needs.release.outputs.tag }}
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          VERSION:           ${{ needs.release.outputs.version }}
+          RELEASE_ID:        ${{ needs.release.outputs.release_id }}
+          TAG:               ${{ needs.release.outputs.tag }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN:     ${{ secrets.FORGEJO_TOKEN }}
         run: |
           set -euo pipefail
           VERSION="$VERSION"
@@ -678,11 +682,13 @@ jobs:
       - name: Render formula
         id: render
         env:
-          ASSET_URL:  ${{ needs.release.outputs.asset_url }}
-          VERSION:    ${{ needs.release.outputs.version }}
-          BIN_NAME:   ${{ needs.detect.outputs.bin_name }}
-          X86_SHA:    ${{ needs.bottles.outputs.x86_64_linux_sha }}
-          ARM_SHA:    ${{ needs.bottles.outputs.arm64_linux_sha }}
+          ASSET_URL:         ${{ needs.release.outputs.asset_url }}
+          VERSION:           ${{ needs.release.outputs.version }}
+          BIN_NAME:          ${{ needs.detect.outputs.bin_name }}
+          X86_SHA:           ${{ needs.bottles.outputs.x86_64_linux_sha }}
+          ARM_SHA:           ${{ needs.bottles.outputs.arm64_linux_sha }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           curl -sL "$ASSET_URL" -o /tmp/release_asset
