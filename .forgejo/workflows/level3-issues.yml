@@ -19,7 +19,6 @@ env:
   OLLAMA_MODEL:          ${{ vars.OLLAMA_MODEL || 'minimax-m2.7:cloud' }}
   BOT_NAME:              ${{ vars.BOT_NAME || 'devops-bot' }}
   BOT_EMAIL:             ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-  SKIP_MARKER:           ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
   DEVOPS_BRANCH:         ${{ vars.DEVOPS_BRANCH || 'devops' }}
   ISSUE_BRANCH_PREFIX:   ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
   HELPERS:               .forgejo/workflows/_helpers.py
@@ -405,7 +404,7 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add -A
           if ! git diff --staged --quiet; then
-            git commit -m "fix(ai): address #${{ github.event.issue.number }} $SKIP_MARKER"
+            git commit -m "fix(ai): address #${{ github.event.issue.number }} [release-bot-skip]"
             git push origin "$BRANCH"
           else
             echo "AI produced no changes; nothing to commit."

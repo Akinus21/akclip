@@ -12,9 +12,6 @@ on:
 #   vars.OLLAMA_MODEL       - Model name (e.g. minimax-m2.7:cloud)
 #   vars.BOT_NAME           - Git identity for bot commits
 #   vars.BOT_EMAIL          - Git email for bot commits
-#   vars.SKIP_MARKER        - Commit message marker that suppresses
-#                             release/build-iterate (default:
-#                             '[release-bot-skip]')
 #   vars.MAIN_BRANCH        - Branch treated as 'main' (default: main).
 #                             NOTE: only used inside job steps; the
 #                             on.push.branches filter above is a
@@ -34,7 +31,6 @@ env:
   OLLAMA_MODEL:          ${{ vars.OLLAMA_MODEL || 'minimax-m2.7:cloud' }}
   BOT_NAME:              ${{ vars.BOT_NAME || 'devops-bot' }}
   BOT_EMAIL:             ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-  SKIP_MARKER:           ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
   MAIN_BRANCH:           ${{ vars.MAIN_BRANCH || 'main' }}
   DEVOPS_BRANCH:         ${{ vars.DEVOPS_BRANCH || 'devops' }}
   ISSUE_BRANCH_PREFIX:   ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
@@ -142,7 +138,7 @@ jobs:
   # ============================================================
   build-iterate:
     needs: detect
-    if: "!contains(github.event.head_commit.message, vars.SKIP_MARKER)"
+    if: "!contains(github.event.head_commit.message, '[release-bot-skip]')"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -273,7 +269,7 @@ jobs:
     needs: [detect, build-iterate]
     if: |
       needs.build-iterate.result == 'success' &&
-      !contains(github.event.head_commit.message, vars.SKIP_MARKER)
+      !contains(github.event.head_commit.message, '[release-bot-skip]')
     runs-on: ubuntu-latest
     outputs:
       version:    ${{ steps.bump.outputs.version }}
@@ -353,7 +349,7 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add -A
           if ! git diff --staged --quiet; then
-            git commit -m "chore: bump version to ${{ steps.bump.outputs.version }} $SKIP_MARKER"
+            git commit -m "chore: bump version to ${{ steps.bump.outputs.version }} [release-bot-skip]"
             git push
           fi
           echo "new_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
@@ -741,7 +737,7 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add Formula/
           if ! git diff --staged --quiet; then
-            git commit -m "chore: update homebrew formula v${{ needs.release.outputs.version }} with bottles $SKIP_MARKER"
+            git commit -m "chore: update homebrew formula v${{ needs.release.outputs.version }} with bottles [release-bot-skip]"
             git push
           else
             echo "no in-repo formula change"
