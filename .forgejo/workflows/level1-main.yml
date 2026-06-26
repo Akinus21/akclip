@@ -646,12 +646,16 @@ jobs:
 
       - name: Upload bottles via forgejo-release action
         env:
-          TAG: ${{ needs.release.outputs.tag }}
+          TAG:           ${{ needs.release.outputs.tag }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
         uses: https://code.forgejo.org/actions/forgejo-release@v2.13.1
         with:
           direction: upload
-          release-dir: /tmp/release_assets
+          url: ${{ env.GITHUB_SERVER_URL }}
+          repo: ${{ env.GITHUB_REPOSITORY }}
           tag: ${{ env.TAG }}
+          release-dir: /tmp/release_assets
           token: ${{ secrets.FORGEJO_TOKEN }}
 
   # ============================================================
