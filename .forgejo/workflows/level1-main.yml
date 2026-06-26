@@ -692,6 +692,14 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.FORGEJO_TOKEN }}
 
+      # Sync with remote main before staging anything. The release
+      # job's bump commit may have landed after our checkout, which
+      # would make the formula-update push non-fast-forward.
+      - name: Sync with remote main
+        run: |
+          git fetch origin main
+          git rebase origin/main
+
       - name: Render formula
         id: render
         env:
@@ -760,14 +768,16 @@ jobs:
           set -euo pipefail
           git config user.name  "$BOT_NAME"
           git config user.email "$BOT_EMAIL"
-          # Sync local main with remote before staging/pushing.
-          # Another bump commit may have landed since checkout.
-          git fetch origin main
-          git rebase origin/main
           git add Formula/
           if ! git diff --staged --quiet; then
             git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]"
-            git push
+            # If the release bump landed between our rebase and now,
+            # pull + rebase then retry once before giving up.
+            if ! git push; then
+              git fetch origin main
+              git rebase origin/main
+              git push
+            fi
           else
             echo "no in-repo formula change"
           fi
