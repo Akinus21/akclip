@@ -1,0 +1,858 @@
+name: Level 1 — Main
+
+on:
+  push:
+    branches: [main]  # edit if your default branch is named differently
+
+# Workflow-level env. All values default if their corresponding
+# repo variable is unset; users configure via Forgejo repo
+# variables (Settings → Actions → Variables).
+#
+#   vars.OLLAMA_BASE_URL    - Ollama /api/generate endpoint
+#   vars.OLLAMA_MODEL       - Model name (e.g. minimax-m2.7:cloud)
+#   vars.BOT_NAME           - Git identity for bot commits
+#   vars.BOT_EMAIL          - Git email for bot commits
+#   vars.SKIP_MARKER        - Commit message marker that suppresses
+#                             release/build-iterate (default:
+#                             '[release-bot-skip]')
+#   vars.MAIN_BRANCH        - Branch treated as 'main' (default: main).
+#                             NOTE: only used inside job steps; the
+#                             on.push.branches filter above is a
+#                             literal 'main' that the install script
+#                             rewrites to your value at install time.
+#   vars.DEVOPS_BRANCH      - Same constraint as MAIN_BRANCH.
+#   vars.ISSUE_BRANCH_PREFIX - Same constraint.
+#   vars.BREW_TAP_ENABLED   - 'true' to enable formula + bottle
+#                             updates (default: false)
+#   vars.BREW_TAP_REPO      - owner/name of the homebrew tap
+#                             (e.g. akinus/homebrew-akinus21-forge)
+#   vars.BREW_TAP_BRANCH    - Tap branch (default: main)
+#   vars.SOURCE_BIN_NAME    - Override the auto-detected binary name
+#
+env:
+  OLLAMA_BASE_URL:       ${{ vars.OLLAMA_BASE_URL || 'https://ollama.akinus21.com/api/generate' }}
+  OLLAMA_MODEL:          ${{ vars.OLLAMA_MODEL || 'minimax-m2.7:cloud' }}
+  BOT_NAME:              ${{ vars.BOT_NAME || 'devops-bot' }}
+  BOT_EMAIL:             ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+  SKIP_MARKER:           ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
+  MAIN_BRANCH:           ${{ vars.MAIN_BRANCH || 'main' }}
+  DEVOPS_BRANCH:         ${{ vars.DEVOPS_BRANCH || 'devops' }}
+  ISSUE_BRANCH_PREFIX:   ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
+  BREW_TAP_ENABLED:      ${{ vars.BREW_TAP_ENABLED || 'false' }}
+  BREW_TAP_REPO:         ${{ vars.BREW_TAP_REPO || '' }}
+  BREW_TAP_BRANCH:       ${{ vars.BREW_TAP_BRANCH || 'main' }}
+  SOURCE_BIN_NAME:       ${{ vars.SOURCE_BIN_NAME || '' }}
+  HELPERS:               .forgejo/workflows/_helpers.py
+
+concurrency:
+  group: level1-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ============================================================
+  # Detect: figure out language, binary name, version source.
+  # Every downstream job depends on this so they can dispatch
+  # build/release commands through the same source of truth.
+  # ============================================================
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      language:    ${{ steps.det.outputs.language }}
+      bin_name:    ${{ steps.det.outputs.bin_name }}
+      version:     ${{ steps.det.outputs.version }}
+      version_file: ${{ steps.det.outputs.version_file }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Detect project metadata
+        id: det
+        run: |
+          set -euo pipefail
+          REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
+
+          # Language + version source.
+          if   [ -f Cargo.toml ];   then LANG=rust
+          elif [ -f go.mod ];       then LANG=go
+          elif [ -f package.json ]; then LANG=node
+          elif [ -f pyproject.toml ] || [ -f setup.py ]; then LANG=python
+          else LANG=other
+          fi
+
+          # Binary name (used by release + bottles).
+          BIN="$SOURCE_BIN_NAME"
+          if [ -z "$BIN" ]; then
+            case "$LANG" in
+              rust)
+                BIN=$(grep -m1 '^name' Cargo.toml | sed 's/name *= *"\(.*\)"/\1/')
+                ;;
+              go)
+                BIN=$(grep -m1 '^module' go.mod | awk '{print $2}' | awk -F/ '{print $NF}')
+                [ -z "$BIN" ] && BIN="$REPO_NAME"
+                ;;
+              node)
+                BIN=$(python3 -c "import json; print(json.load(open('package.json')).get('name', '$REPO_NAME'))" 2>/dev/null || echo "$REPO_NAME")
+                ;;
+              python)
+                BIN=$(grep -m1 '^name' pyproject.toml 2>/dev/null | sed 's/name *= *"\(.*\)"/\1/')
+                [ -z "$BIN" ] && BIN="$REPO_NAME"
+                ;;
+              *)
+                BIN="$REPO_NAME"
+                ;;
+            esac
+          fi
+
+          # Current version + the file it lives in.
+          case "$LANG" in
+            rust)
+              VF="Cargo.toml"
+              V=$(grep -m1 '^version' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+              ;;
+            node)
+              VF="package.json"
+              V=$(python3 -c "import json; print(json.load(open('package.json')).get('version','0.0.0'))" 2>/dev/null || echo "0.0.0")
+              ;;
+            python)
+              VF="pyproject.toml"
+              V=$(grep -m1 '^version' pyproject.toml 2>/dev/null | sed 's/version *= *"\(.*\)"/\1/')
+              [ -z "$V" ] && V="0.0.0"
+              ;;
+            go|*)
+              VF=""
+              V="0.0.0"
+              ;;
+          esac
+
+          {
+            echo "language=$LANG"
+            echo "bin_name=$BIN"
+            echo "version=$V"
+            echo "version_file=$VF"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "detect: language=$LANG bin=$BIN version=$V version_file=$VF"
+
+  # ============================================================
+  # build-iterate: build + test, AI-fix on failure (3 attempts).
+  # Language-aware: dispatches cargo / go / npm / pytest based on
+  # the detect job's `language` output.
+  # ============================================================
+  build-iterate:
+    needs: detect
+    if: "!contains(github.event.head_commit.message, env.SKIP_MARKER)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Setup Rust
+        if: needs.detect.outputs.language == 'rust'
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Setup Go
+        if: needs.detect.outputs.language == 'go'
+        uses: https://github.com/actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Setup Node
+        if: needs.detect.outputs.language == 'node'
+        uses: https://github.com/actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        if: needs.detect.outputs.language == 'python'
+        uses: https://github.com/actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build + Test (iteration 0)
+        id: build
+        run: |
+          set -o pipefail
+          case "${{ needs.detect.outputs.language }}" in
+            rust)
+              cargo build --release 2>&1 | tee /tmp/build.log
+              cargo test  --release 2>&1 | tee -a /tmp/build.log
+              ;;
+            go)
+              go build ./... 2>&1 | tee /tmp/build.log
+              go test  ./... 2>&1 | tee -a /tmp/build.log
+              ;;
+            node)
+              npm ci   2>&1 | tee /tmp/build.log
+              npm test 2>&1 | tee -a /tmp/build.log
+              ;;
+            python)
+              pip install -e . -q 2>&1 | tee /tmp/build.log
+              python -m pytest   2>&1 | tee -a /tmp/build.log
+              ;;
+            *)
+              echo "No build configured for language: ${{ needs.detect.outputs.language }}"
+              ;;
+          esac
+
+      - name: AI-fix loop (3 attempts)
+        if: failure()
+        run: |
+          set -uo pipefail
+          for iter in 1 2 3; do
+            echo "=== AI-fix iteration $iter ==="
+
+            cat > /tmp/build_fix_payload.py << 'PYPROMPT'
+          import json, os
+          try:
+              log = open("/tmp/build.log", "rb").read()[-3000:].decode("utf-8", errors="replace")
+          except Exception:
+              log = "No build log."
+          payload = {
+              "model": os.environ["OLLAMA_MODEL"],
+              "stream": False,
+              "prompt": (
+                  "The build below failed. Return ONLY JSON: "
+                  "{\"changes\": [{\"file\": \"path\", \"operation\": "
+                  "\"create|modify|delete\", \"content\": \"...\"}]}\n\n"
+                  + "Build log:\n" + log
+              ),
+          }
+          print(json.dumps(payload))
+          PYPROMPT
+            python3 /tmp/build_fix_payload.py > /tmp/fix_payload.json
+
+            for i in $(seq 1 5); do
+              HTTP=$(curl -s -o /tmp/fix_resp.json -w "%{http_code}" \
+                -X POST "$OLLAMA_BASE_URL" \
+                -H "Content-Type: application/json" \
+                -d @/tmp/fix_payload.json || echo "000")
+              if [ "$HTTP" = "200" ] && grep -q '"response"' /tmp/fix_resp.json; then
+                break
+              fi
+              sleep 20
+            done
+
+            python3 "$HELPERS" apply /tmp/fix_resp.json || true
+
+            git config user.name  "$BOT_NAME"
+            git config user.email "$BOT_EMAIL"
+            git add -A
+            if ! git diff --staged --quiet; then
+              git commit -m "fix(ci): AI build-fix iteration $iter"
+              git push
+            fi
+
+            set +e
+            case "${{ needs.detect.outputs.language }}" in
+              rust)   cargo build --release 2>&1 | tee /tmp/build.log ;;
+              go)     go build ./... 2>&1 | tee /tmp/build.log ;;
+              node)   npm run build 2>&1 | tee /tmp/build.log ;;
+              python) pip install -e . -q 2>&1 | tee /tmp/build.log ;;
+              *)      exit 1 ;;
+            esac
+            BUILD_RC=$?
+            set -e
+            if [ "$BUILD_RC" = "0" ]; then
+              echo "build OK after iteration $iter"
+              exit 0
+            fi
+          done
+          echo "AI-fix gave up after 3 iterations."
+          exit 1
+
+  # ============================================================
+  # release: bump version, build artifact, cut Forgejo release,
+  # generate notes via Ollama. Skips on [release-bot-skip] commits
+  # to prevent infinite recursion.
+  # ============================================================
+  release:
+    needs: [detect, build-iterate]
+    if: |
+      needs.build-iterate.result == 'success' &&
+      !contains(github.event.head_commit.message, env.SKIP_MARKER)
+    runs-on: ubuntu-latest
+    outputs:
+      version:    ${{ steps.bump.outputs.version }}
+      asset_url:  ${{ steps.upload.outputs.asset_url }}
+      release_id: ${{ steps.upload.outputs.release_id }}
+      tag:        ${{ steps.upload.outputs.tag }}
+      bin_name:   ${{ needs.detect.outputs.bin_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Setup Rust
+        if: needs.detect.outputs.language == 'rust'
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Setup Go
+        if: needs.detect.outputs.language == 'go'
+        uses: https://github.com/actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Setup Node
+        if: needs.detect.outputs.language == 'node'
+        uses: https://github.com/actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        if: needs.detect.outputs.language == 'python'
+        uses: https://github.com/actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Bump version
+        id: bump
+        run: |
+          set -euo pipefail
+          VF="${{ needs.detect.outputs.version_file }}"
+          CUR="${{ needs.detect.outputs.version }}"
+          LANG="${{ needs.detect.outputs.language }}"
+          if [ -z "$VF" ] || [ "$VF" = "" ]; then
+            echo "No version_file for language $LANG - leaving version at $CUR"
+            echo "version=$CUR" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          IFS=. read -r MA MI PA <<< "$CUR"
+          # Handle missing PA (e.g. "1.0" -> 1, 0, 0)
+          PA="${PA:-0}"
+          NEW="$MA.$MI.$((PA+1))"
+          case "$LANG" in
+            rust)
+              sed -i "0,/^version = \"$CUR\"/s//version = \"$NEW\"/" "$VF"
+              ;;
+            node)
+              python3 -c "
+          import json, sys
+          p='$VF'
+          d=json.load(open(p))
+          d['version']='$NEW'
+          json.dump(d, open(p,'w'), indent=2)
+          "
+              ;;
+            python)
+              sed -i "0,/^version *= *\"$CUR\"/s//version = \"$NEW\"/" "$VF"
+              ;;
+          esac
+          echo "version=$NEW" >> "$GITHUB_OUTPUT"
+          echo "bumped $CUR -> $NEW in $VF"
+
+      - name: Commit the bump
+        id: commit_bump
+        run: |
+          set -euo pipefail
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          git add -A
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: bump version to ${{ steps.bump.outputs.version }} $SKIP_MARKER"
+            git push
+          fi
+          echo "new_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build release artifact
+        run: |
+          set -o pipefail
+          case "${{ needs.detect.outputs.language }}" in
+            rust)   cargo build --release ;;
+            go)     mkdir -p dist && go build -o dist/ ./... ;;
+            node)   npm ci && npm run build ;;
+            python) pip install build -q && python -m build ;;
+            *)      echo "no release build for ${{ needs.detect.outputs.language }}"; exit 1 ;;
+          esac
+
+      - name: Generate release notes via Ollama
+        id: notes
+        run: |
+          set -euo pipefail
+          PREV=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          if [ -n "$PREV" ]; then
+            git log "${PREV}..HEAD~1" --oneline | head -30 > /tmp/commits.txt
+          else
+            git log --oneline | head -30 > /tmp/commits.txt
+          fi
+          cat /tmp/commits.txt
+
+          cat > /tmp/notes_payload.py << 'PYPROMPT'
+          import json, os
+          log = open("/tmp/commits.txt").read()
+          payload = {
+              "model": os.environ["OLLAMA_MODEL"],
+              "stream": False,
+              "prompt": (
+                  "Write concise Markdown release notes (3-5 bullet points) "
+                  "from these commits:\n" + log
+              ),
+          }
+          print(json.dumps(payload))
+          PYPROMPT
+          python3 /tmp/notes_payload.py > /tmp/notes_payload.json
+
+          for i in $(seq 1 5); do
+            HTTP=$(curl -s -o /tmp/notes_resp.json -w "%{http_code}" \
+              -X POST "$OLLAMA_BASE_URL" \
+              -H "Content-Type: application/json" \
+              -d @/tmp/notes_payload.json || echo "000")
+            if [ "$HTTP" = "200" ] && grep -q '"response"' /tmp/notes_resp.json; then
+              break
+            fi
+            sleep 20
+          done
+
+          python3 - << 'PYEOF'
+          import json, sys
+          try:
+              data = json.load(open("/tmp/notes_resp.json"))
+              notes = data.get("response", "").strip()
+              if not notes:
+                  raise ValueError("Empty response")
+          except Exception as e:
+              print(f"Falling back to commit log: {e}", file=sys.stderr)
+              notes = open("/tmp/commits.txt").read().strip()
+          open("/tmp/release_notes.txt", "w").write(notes)
+          print("=== Release notes ===")
+          print(notes)
+          PYEOF
+
+      - name: Create Forgejo release + upload artifact
+        id: upload
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          VERSION:      ${{ steps.bump.outputs.version }}
+          BIN_NAME:     ${{ needs.detect.outputs.bin_name }}
+          LANGUAGE:     ${{ needs.detect.outputs.language }}
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          BIN="$BIN_NAME"
+
+          # Locate the artifact per language.
+          case "$LANGUAGE" in
+            rust)
+              ASSET="target/release/$BIN"
+              ;;
+            go)
+              ASSET="dist/$BIN"
+              [ -f "$ASSET" ] || ASSET=$(find dist -maxdepth 1 -type f -executable | head -1)
+              ;;
+            node)
+              ASSET=$(find dist -maxdepth 2 -type f -executable 2>/dev/null | head -1)
+              [ -z "$ASSET" ] && ASSET="dist/index.js"
+              ;;
+            python)
+              ASSET=$(find dist -maxdepth 2 -type f \( -name "*.whl" -o -name "*.tar.gz" \) | head -1)
+              ;;
+            *)
+              ASSET=$(find . -maxdepth 3 -type f -executable -not -path "./.git/*" -not -path "./node_modules/*" | head -1)
+              ;;
+          esac
+
+          cat > /tmp/release_payload.json << PYEOF
+          {
+            "tag_name": "$TAG",
+            "target_commitish": "$(git rev-parse --short HEAD)",
+            "name": "Release $TAG",
+            "body": $(python3 -c "import json; print(json.dumps(open('/tmp/release_notes.txt').read().strip()))")
+          }
+          PYEOF
+
+          RELEASE=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d @/tmp/release_payload.json)
+          echo "Release API response: $RELEASE"
+
+          RELEASE_ID=$(echo "$RELEASE" | \
+            python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))" 2>/dev/null || true)
+
+          ASSET_NAME=$(basename "${ASSET:-binary}")
+
+          if [ -n "$RELEASE_ID" ] && [ -n "$ASSET" ] && [ -f "$ASSET" ]; then
+            curl -s -X POST \
+              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$ASSET_NAME" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$ASSET"
+          fi
+
+          {
+            echo "asset_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$ASSET_NAME"
+            echo "release_id=$RELEASE_ID"
+            echo "tag=$TAG"
+          } >> "$GITHUB_OUTPUT"
+
+  # ============================================================
+  # bottles: build + upload Linux bottles as release assets.
+  # Only produces bottles when the binary is a single executable
+  # (Rust, Go). For node/python, the artifact is multi-file so
+  # there's nothing to bottle.
+  # ============================================================
+  bottles:
+    needs: [detect, release]
+    if: |
+      needs.release.result == 'success' &&
+      contains('rust go', needs.detect.outputs.language)
+    runs-on: ubuntu-latest
+    outputs:
+      x86_64_linux_sha: ${{ steps.bottle_x86.outputs.sha256 }}
+      arm64_linux_sha:  ${{ steps.bottle_arm64.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Setup Rust
+        if: needs.detect.outputs.language == 'rust'
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Setup Go
+        if: needs.detect.outputs.language == 'go'
+        uses: https://github.com/actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Install cross toolchain (aarch64)
+        if: needs.detect.outputs.language == 'rust'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Build x86_64 binary
+        env:
+          BIN_NAME: ${{ needs.detect.outputs.bin_name }}
+          VERSION:  ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          BIN="$BIN_NAME"
+          VERSION="$VERSION"
+          case "${{ needs.detect.outputs.language }}" in
+            rust)
+              cargo build --release --target x86_64-unknown-linux-gnu
+              SRC="target/x86_64-unknown-linux-gnu/release/$BIN"
+              ;;
+            go)
+              CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+                go build -ldflags="-s -w" -o /tmp/bottle_amd64_bin "$BIN"
+              SRC="/tmp/bottle_amd64_bin"
+              ;;
+          esac
+          BOT=/tmp/bottles/x86_64_linux
+          rm -rf "$BOT"
+          mkdir -p "$BOT/akclip/$VERSION/bin"
+          cp "$SRC" "$BOT/akclip/$VERSION/bin/akclip"
+
+      - name: Build aarch64 binary
+        env:
+          BIN_NAME: ${{ needs.detect.outputs.bin_name }}
+          VERSION:  ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          BIN="$BIN_NAME"
+          VERSION="$VERSION"
+          case "${{ needs.detect.outputs.language }}" in
+            rust)
+              cargo build --release --target aarch64-unknown-linux-gnu
+              SRC="target/aarch64-unknown-linux-gnu/release/$BIN"
+              ;;
+            go)
+              CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+                go build -ldflags="-s -w" -o /tmp/bottle_arm64_bin "$BIN"
+              SRC="/tmp/bottle_arm64_bin"
+              ;;
+          esac
+          BOT=/tmp/bottles/arm64_linux
+          rm -rf "$BOT"
+          mkdir -p "$BOT/akclip/$VERSION/bin"
+          cp "$SRC" "$BOT/akclip/$VERSION/bin/akclip"
+
+      - name: Pack x86_64 bottle
+        id: bottle_x86
+        env:
+          VERSION:    ${{ needs.release.outputs.version }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          TAG:        ${{ needs.release.outputs.tag }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$VERSION"
+          BOTTLE_NAME="akclip-${VERSION}.x86_64_linux.bottle.1.tar.gz"
+          RELEASE_ID="$RELEASE_ID"
+
+          BOT=/tmp/bottles/x86_64_linux
+          if [ -f Formula/akclip.rb ]; then
+            mkdir -p "$BOT/akclip/$VERSION/.brew"
+            cp Formula/akclip.rb "$BOT/akclip/$VERSION/.brew/akclip.rb"
+          fi
+
+          cd "$BOT"
+          tar czf "/tmp/$BOTTLE_NAME" akclip
+
+          SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
+          echo "x86_64_linux sha256: $SHA"
+
+          curl -s -X POST \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary "@/tmp/$BOTTLE_NAME"
+
+          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
+          {
+            echo "sha256=$SHA"
+            echo "url=$URL"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Pack arm64 bottle
+        id: bottle_arm64
+        env:
+          VERSION:    ${{ needs.release.outputs.version }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          TAG:        ${{ needs.release.outputs.tag }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$VERSION"
+          BOTTLE_NAME="akclip-${VERSION}.arm64_linux.bottle.1.tar.gz"
+          RELEASE_ID="$RELEASE_ID"
+
+          BOT=/tmp/bottles/arm64_linux
+          if [ -f Formula/akclip.rb ]; then
+            mkdir -p "$BOT/akclip/$VERSION/.brew"
+            cp Formula/akclip.rb "$BOT/akclip/$VERSION/.brew/akclip.rb"
+          fi
+
+          cd "$BOT"
+          tar czf "/tmp/$BOTTLE_NAME" akclip
+
+          SHA=$(sha256sum "/tmp/$BOTTLE_NAME" | awk '{print $1}')
+          echo "arm64_linux sha256: $SHA"
+
+          curl -s -X POST \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary "@/tmp/$BOTTLE_NAME"
+
+          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$BOTTLE_NAME"
+          {
+            echo "sha256=$SHA"
+            echo "url=$URL"
+          } >> "$GITHUB_OUTPUT"
+
+  # ============================================================
+  # formula-update: render Formula/<bin>.rb with the new bottle
+  # block and push to both this repo and the external tap.
+  # Skipped entirely if BREW_TAP_ENABLED != 'true'.
+  # ============================================================
+  formula-update:
+    needs: [detect, release, bottles]
+    if: |
+      needs.release.result == 'success' &&
+      needs.bottles.result == 'success' &&
+      env.BREW_TAP_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Render formula
+        id: render
+        env:
+          ASSET_URL:  ${{ needs.release.outputs.asset_url }}
+          VERSION:    ${{ needs.release.outputs.version }}
+          BIN_NAME:   ${{ needs.detect.outputs.bin_name }}
+          X86_SHA:    ${{ needs.bottles.outputs.x86_64_linux_sha }}
+          ARM_SHA:    ${{ needs.bottles.outputs.arm64_linux_sha }}
+        run: |
+          set -euo pipefail
+          curl -sL "$ASSET_URL" -o /tmp/release_asset
+          SRC_SHA=$(sha256sum /tmp/release_asset | awk '{print $1}')
+
+          REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
+          BIN="$BIN_NAME"
+          CLASS_NAME=$(python3 -c "
+          name = '$BIN'
+          print(''.join(p.capitalize() for p in name.replace('-','_').split('_')))
+          ")
+          DESC=$(python3 -c "
+          try:
+              d = json.load(open('package.json'))
+              print(d.get('description', 'Command-line utility'))
+          except Exception:
+              print('Command-line utility')
+          ")
+
+          mkdir -p Formula
+
+          cat > "Formula/${REPO_NAME}.rb" << FORMULA
+          class ${CLASS_NAME} < Formula
+            desc "${DESC}"
+            homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            url "$ASSET_URL"
+            version "$VERSION"
+            sha256 "$SRC_SHA"
+            license "MIT"
+
+            bottle do
+              rebuild 1
+              root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+              sha256 cellar: :any_skip_relocation, x86_64_linux: "$X86_SHA"
+              sha256 cellar: :any_skip_relocation, arm64_linux:  "$ARM_SHA"
+            end
+
+            def install
+              bin.install "${BIN}"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/${BIN} --version")
+            end
+          end
+          FORMULA
+
+          cat "Formula/${REPO_NAME}.rb"
+
+      - name: Commit in-repo formula
+        run: |
+          set -euo pipefail
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          git add Formula/
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update homebrew formula v${{ needs.release.outputs.version }} with bottles $SKIP_MARKER"
+            git push
+          else
+            echo "no in-repo formula change"
+          fi
+
+      - name: Sync formula to external tap repo
+        if: env.BREW_TAP_REPO != ''
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          TAP_REPO: ${{ env.BREW_TAP_REPO }}
+          TAP_BRANCH: ${{ env.BREW_TAP_BRANCH }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAP_DIR="/tmp/tap_work"
+          rm -rf "$TAP_DIR"
+          git clone \
+            -b "$TAP_BRANCH" \
+            "https://akinus:${FORGEJO_TOKEN}@forge.akinus21.com/${TAP_REPO}.git" \
+            "$TAP_DIR"
+
+          cp "Formula/$(echo $GITHUB_REPOSITORY | cut -d/ -f2).rb" "$TAP_DIR/Formula/"
+
+          cd "$TAP_DIR"
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          git add "Formula/"
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update formula to v$VERSION (with bottles)"
+            git push origin "$TAP_BRANCH"
+            echo "synced formula to $TAP_REPO"
+          else
+            echo "no tap formula change"
+          fi
+
+  # ============================================================
+  # tidy: cleanup orphaned issue branches, toggle stale labels
+  # ============================================================
+  tidy:
+    needs: [release, bottles]
+    if: needs.release.result == 'success' && needs.bottles.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete orphaned issue branches + toggle stale labels
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE_BRANCH_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
+        run: |
+          set -euo pipefail
+          SERVER="${GITHUB_SERVER_URL:-http://forgejo:3000}"
+
+          python3 - << 'PYEOF'
+          import os, json, urllib.request, urllib.error
+          from datetime import datetime, timezone, timedelta
+
+          TOKEN      = os.environ['FORGEJO_TOKEN']
+          REPO       = os.environ['REPO']
+          SERVER     = os.environ.get('GITHUB_SERVER_URL', 'http://forgejo:3000')
+          PREFIX     = os.environ.get('ISSUE_BRANCH_PREFIX', 'issue-')
+          STALE_DAYS = 30
+          TRACK      = {'bug', 'enhancement'}
+          cutoff     = datetime.now(timezone.utc) - timedelta(days=STALE_DAYS)
+
+          def api(method, path, body=None):
+              data = json.dumps(body).encode() if body else None
+              req = urllib.request.Request(
+                  f"{SERVER}/api/v1/{path}", data=data, method=method,
+                  headers={"Authorization": f"token {TOKEN}",
+                           "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      return json.loads(r.read() or b'{}')
+              except urllib.error.HTTPError as e:
+                  print(f"HTTP {e.code}: {method} {path}", file=__import__('sys').stderr)
+                  return {}
+
+          branches = [b['name'] for b in api("GET", f"repos/{REPO}/branches?limit=100") or []
+                      if b['name'].startswith(PREFIX)]
+
+          for branch in branches:
+              issue_n = branch[len(PREFIX):]
+              issue = api("GET", f"repos/{REPO}/issues/{issue_n}")
+              open_prs = api("GET", f"repos/{REPO}/pulls?state=open&head={branch}") or []
+              issue_closed = bool(issue) and issue.get('state') == 'closed'
+
+              if issue_closed and not open_prs:
+                  api("DELETE", f"repos/{REPO}/branches/{branch}")
+                  print(f"deleted orphaned branch: {branch}")
+              elif open_prs:
+                  print(f"skip {branch}: has open PR")
+              else:
+                  print(f"skip {branch}: issue #{issue_n} still open")
+
+          stale_id = None
+          issues = api("GET", f"repos/{REPO}/issues?state=open&type=issues&limit=100") or []
+
+          for issue in issues:
+              labels  = {l['name']: l['id'] for l in issue.get('labels', [])}
+              updated = datetime.fromisoformat(issue['updated_at'].replace('Z', '+00:00'))
+              number  = issue['number']
+
+              if not (set(labels) & TRACK):
+                  continue
+
+              if updated < cutoff and 'stale' not in labels:
+                  if stale_id is None:
+                      for l in (api("GET", f"repos/{REPO}/labels") or []):
+                          if l['name'] == 'stale':
+                              stale_id = l['id']; break
+                      if stale_id is None:
+                          created = api("POST", f"repos/{REPO}/labels",
+                                        {"name": "stale", "color": "#cccccc"})
+                          stale_id = (created or {}).get('id')
+                  if stale_id:
+                      api("POST", f"repos/{REPO}/issues/{number}/labels", {"labels": [stale_id]})
+                      print(f"marked #{number} stale")
+              elif updated >= cutoff and 'stale' in labels:
+                  api("DELETE", f"repos/{REPO}/issues/{number}/labels/{labels['stale']}")
+                  print(f"removed stale from #{number}")
+          PYEOF

@@ -20,11 +20,14 @@ A lightweight, cross-platform command-line tool for reading from and writing to 
 #### Homebrew (Recommended)
 
 ```bash
-# Add the tap
-brew tap Akinus21/homebrew-tap
+# Add the tap (one-time)
+brew tap akinus/forgejo https://forge.akinus21.com/akinus/homebrew-akinus21-forge.git
 
 # Install akclip
-brew install akclip
+brew install akinus/forgejo/akclip
+
+# Upgrade later
+brew update && brew upgrade akinus/forgejo/akclip
 ```
 
 #### From Source

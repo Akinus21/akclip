@@ -1,0 +1,278 @@
+name: Level 2 — Devops
+
+on:
+  push:
+    branches: [devops]  # edit if your staging branch is named differently
+
+# See level1-main.yml for the full list of supported
+# vars.* keys. This workflow uses:
+#   DEVOPS_BRANCH  - source branch (default: devops)
+#   MAIN_BRANCH    - target branch for the PR (default: main)
+#
+env:
+  OLLAMA_BASE_URL: ${{ vars.OLLAMA_BASE_URL || 'https://ollama.akinus21.com/api/generate' }}
+  OLLAMA_MODEL:    ${{ vars.OLLAMA_MODEL || 'minimax-m2.7:cloud' }}
+  BOT_NAME:        ${{ vars.BOT_NAME || 'devops-bot' }}
+  BOT_EMAIL:       ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+  SKIP_MARKER:     ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
+  DEVOPS_BRANCH:   ${{ vars.DEVOPS_BRANCH || 'devops' }}
+  MAIN_BRANCH:     ${{ vars.MAIN_BRANCH || 'main' }}
+  HELPERS:         .forgejo/workflows/_helpers.py
+
+concurrency:
+  group: level2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-iterate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Setup Rust
+        if: hashFiles('Cargo.toml') != ''
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Setup Go
+        if: hashFiles('go.mod') != ''
+        uses: https://github.com/actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Setup Node
+        if: hashFiles('package.json') != ''
+        uses: https://github.com/actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        if: hashFiles('pyproject.toml') != '' || hashFiles('setup.py') != ''
+        uses: https://github.com/actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Detect language
+        id: detect
+        run: |
+          if   [ -f Cargo.toml ];                         then echo "language=rust"   >> $GITHUB_OUTPUT
+          elif [ -f go.mod ];                             then echo "language=go"     >> $GITHUB_OUTPUT
+          elif [ -f package.json ];                       then echo "language=node"   >> $GITHUB_OUTPUT
+          elif [ -f pyproject.toml ] || [ -f setup.py ]; then echo "language=python" >> $GITHUB_OUTPUT
+          else                                                 echo "language=other"  >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build + Test (iteration 0)
+        id: build
+        run: |
+          set -o pipefail
+          case "${{ steps.detect.outputs.language }}" in
+            rust)
+              cargo build --release 2>&1 | tee /tmp/build.log
+              cargo test  --release 2>&1 | tee -a /tmp/build.log
+              ;;
+            go)
+              go build ./... 2>&1 | tee /tmp/build.log
+              go test  ./... 2>&1 | tee -a /tmp/build.log
+              ;;
+            node)
+              npm ci   2>&1 | tee /tmp/build.log
+              npm test 2>&1 | tee -a /tmp/build.log
+              ;;
+            python)
+              pip install -e . -q 2>&1 | tee /tmp/build.log
+              python -m pytest   2>&1 | tee -a /tmp/build.log
+              ;;
+            *)
+              echo "No build configured for language: ${{ steps.detect.outputs.language }}"
+              ;;
+          esac
+
+      - name: AI-fix loop (3 attempts)
+        if: failure()
+        run: |
+          set -uo pipefail
+          for iter in 1 2 3; do
+            echo "=== AI-fix iteration $iter ==="
+
+            cat > /tmp/build_fix_payload.py << 'PYPROMPT'
+          import json, os
+          try:
+              log = open("/tmp/build.log", "rb").read()[-3000:].decode("utf-8", errors="replace")
+          except Exception:
+              log = "No build log."
+          payload = {
+              "model": os.environ["OLLAMA_MODEL"],
+              "stream": False,
+              "prompt": (
+                  "The build below failed. Return ONLY JSON: "
+                  "{\"changes\": [{\"file\": \"path\", \"operation\": "
+                  "\"create|modify|delete\", \"content\": \"...\"}]}\n\n"
+                  + "Build log:\n" + log
+              ),
+          }
+          print(json.dumps(payload))
+          PYPROMPT
+            python3 /tmp/build_fix_payload.py > /tmp/fix_payload.json
+
+            for i in $(seq 1 5); do
+              HTTP=$(curl -s -o /tmp/fix_resp.json -w "%{http_code}" \
+                -X POST "$OLLAMA_BASE_URL" \
+                -H "Content-Type: application/json" \
+                -d @/tmp/fix_payload.json || echo "000")
+              if [ "$HTTP" = "200" ] && grep -q '"response"' /tmp/fix_resp.json; then
+                break
+              fi
+              sleep 20
+            done
+
+            python3 "$HELPERS" apply /tmp/fix_resp.json || true
+
+            git config user.name  "$BOT_NAME"
+            git config user.email "$BOT_EMAIL"
+            git add -A
+            if ! git diff --staged --quiet; then
+              git commit -m "fix(ci): AI build-fix iteration $iter"
+              git push
+            fi
+
+            set +e
+            case "${{ steps.detect.outputs.language }}" in
+              rust)   cargo build --release 2>&1 | tee /tmp/build.log ;;
+              go)     go build ./... 2>&1 | tee /tmp/build.log ;;
+              node)   npm run build 2>&1 | tee /tmp/build.log ;;
+              python) pip install -e . -q 2>&1 | tee /tmp/build.log ;;
+              *)      exit 1 ;;
+            esac
+            BUILD_RC=$?
+            set -e
+            if [ "$BUILD_RC" = "0" ]; then
+              echo "build OK after iteration $iter"
+              exit 0
+            fi
+          done
+          echo "AI-fix gave up after 3 iterations."
+          exit 1
+
+  create-pr:
+    needs: build-iterate
+    if: needs.build-iterate.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open PR devops -> main
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          HEAD="$DEVOPS_BRANCH"
+          BASE="$MAIN_BRANCH"
+          EXISTING=$(curl -s \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$HEAD&base=$BASE" \
+            -H "Authorization: token $FORGEJO_TOKEN")
+          COUNT=$(echo "$EXISTING" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+          if [ "$COUNT" -gt 0 ]; then
+            echo "PR already open for $HEAD -> $BASE - skipping."
+            exit 0
+          fi
+          curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$(python3 -c "
+          import json
+          print(json.dumps({
+              'title': f'{$HEAD} -> $BASE',
+              'head':  '$HEAD',
+              'base':  '$BASE',
+              'body':  'Automated PR from CI pipeline.',
+          }))
+          ")"
+
+  close-merged-issue:
+    needs: create-pr
+    if: needs.create-pr.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+          token: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Capture commit messages on this branch
+        id: scan
+        run: |
+          set -euo pipefail
+          git log "$MAIN_BRANCH..HEAD" --pretty=%B > /tmp/commits.txt || true
+          {
+            echo "commits<<EOF"
+            cat /tmp/commits.txt
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "=== Captured commits ==="
+          cat /tmp/commits.txt
+
+      - name: Find Fixes/Closes markers and close referenced issues
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMITS: ${{ steps.scan.outputs.commits }}
+          ISSUE_PREFIX: ${{ env.ISSUE_BRANCH_PREFIX }}
+          ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
+          MAIN_BRANCH: ${{ vars.MAIN_BRANCH || 'main' }}
+        run: |
+          set -euo pipefail
+          echo "=== Scanning commit messages for Fixes/Closes #N ==="
+          echo "$COMMITS"
+
+          COMMITS="$COMMITS" \
+          FORGEJO_TOKEN="$FORGEJO_TOKEN" \
+          REPO="$REPO" \
+          ISSUE_PREFIX="$ISSUE_PREFIX" \
+          python3 - << 'PYEOF'
+          import os, re, sys, json, urllib.request, urllib.error
+
+          TOKEN  = os.environ['FORGEJO_TOKEN']
+          REPO   = os.environ['REPO']
+          SERVER = os.environ.get('GITHUB_SERVER_URL', 'http://forgejo:3000')
+          commits = os.environ.get('COMMITS', '')
+
+          issue_nums = sorted(set(int(m.group(1)) for m in re.finditer(
+              r'(?i)\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)', commits
+          )))
+
+          if not issue_nums:
+              print("no Fixes/Closes #N markers found")
+              sys.exit(0)
+
+          def api(method, path, body=None):
+              data = json.dumps(body).encode() if body else None
+              req = urllib.request.Request(
+                  f"{SERVER}/api/v1/{path}", data=data, method=method,
+                  headers={"Authorization": f"token {TOKEN}",
+                           "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      return json.loads(r.read() or b'{}')
+              except urllib.error.HTTPError as e:
+                  print(f"HTTP {e.code}: {method} {path}", file=__import__('sys').stderr)
+                  return None
+
+          for n in issue_nums:
+              issue = api("GET", f"repos/{REPO}/issues/{n}")
+              if not issue:
+                  print(f"issue #{n} not found")
+                  continue
+              if issue.get('state') == 'closed':
+                  print(f"issue #{n} already closed")
+                  continue
+              if 'pull_request' in issue:
+                  print(f"#{n} is a PR, skipping")
+                  continue
+
+              body = (f"Closed automatically: merged into $MAIN_BRANCH via this PR. "
+                      f"See commit history for details.")
+              api("POST", f"repos/{REPO}/issues/{n}/comments", {"body": body})
+              ok = api("PATCH", f"repos/{REPO}/issues/{n}", {"state": "closed"})
+              print(f"closed issue #{n}: {'ok' if ok else 'failed'}")
+          PYEOF
