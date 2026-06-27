@@ -218,3 +218,32 @@ Whenever you add features, change CLI flags, or modify platform behavior:
 *End of AGENTS.md*
 (triggered another CI run)
 test: verify AGit tap sync fix
+
+## Known Limitations
+
+### External tap sync requires manual intervention
+
+The `formula-update` job includes an optional tap sync that attempts to
+update the Homebrew tap repo (`vars.BREW_TAP_REPO`). The push to the tap
+repo (whether direct `git push` or AGit `HEAD:refs/for/<branch>/<topic>`)
+fails because Forgejo Actions runs all pushes as the `forgejo-actions`
+pseudo-user, which:
+
+- Is **not** in the tap repo's collaborators list (so direct `git push`
+  returns `pre-receive hook declined`)
+- Is **not** authorized to run the `proc-receive` hook (so AGit returns
+  `fail to run proc-receive hook`)
+
+**Workarounds:**
+1. **Disable tap sync** by setting `BREW_TAP_ENABLED=false`. The in-repo
+   `Formula/<bin>.rb` is still auto-updated; the tap must be synced
+   manually by a tap maintainer.
+2. **Add `forgejo-actions` as a collaborator to the tap repo** with
+   write access. This requires admin access to the tap repo. Note that
+   this only works for direct `git push`, not AGit.
+3. **Run a separate workflow on the tap repo** that polls the akclip
+   release API and pulls new releases in. Not implemented yet.
+4. **Use a deploy key + SSH** instead of HTTPS token. Not implemented yet.
+
+The workflow step is wrapped in `continue-on-error: true` so a tap push
+failure doesn't break the pipeline.
