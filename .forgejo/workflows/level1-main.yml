@@ -426,7 +426,12 @@ jobs:
       - name: Create Forgejo release + upload artifact
         id: upload
         env:
-          FORGEJO_TOKEN: ${{ secrets.TAP_TOKEN }}
+          # Use the forgejo-actions auto-token for the in-repo release
+          # API. TAP_TOKEN is the maintainer's cross-repo token
+          # intended for the homebrew tap and may lack write
+          # permission on this repo (which produced HTTP 403 with
+          # 'user should have a permission to write to a repo').
+          FORGEJO_TOKEN: ${{ github.token }}
           VERSION:      ${{ steps.bump.outputs.version }}
           BIN_NAME:     ${{ needs.detect.outputs.bin_name }}
           LANGUAGE:     ${{ needs.detect.outputs.language }}
@@ -701,13 +706,11 @@ jobs:
           TAG:       ${{ needs.release.outputs.tag }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          # Use TAP_TOKEN for release-asset uploads. This is a
-          # maintainer's personal API token (write:repository scope)
-          # added as a repo secret. The forgejo-actions auto-token
-          # works for releases on this repo but we keep TAP_TOKEN
-          # consistent across release + bottles + tap sync so all
-          # cross-cutting API calls share one identity.
-          FORGEJO_TOKEN:     ${{ secrets.TAP_TOKEN }}
+          # In-repo release-asset upload: use the forgejo-actions
+          # auto-token. TAP_TOKEN is reserved for the cross-repo tap
+          # sync (see 'Sync formula to external tap repo' below) and
+          # may not have write permission on this repo.
+          FORGEJO_TOKEN:     ${{ github.token }}
         run: |
           set -euo pipefail
           for ARCH in x86_64_linux arm64_linux; do
@@ -907,7 +910,9 @@ jobs:
     steps:
       - name: Delete orphaned issue branches + toggle stale labels
         env:
-          FORGEJO_TOKEN: ${{ secrets.TAP_TOKEN }}
+          # tidy talks to the in-repo API (delete branches, toggle
+          # labels); use the forgejo-actions auto-token.
+          FORGEJO_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
         run: |
