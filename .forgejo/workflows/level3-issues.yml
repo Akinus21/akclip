@@ -96,10 +96,17 @@ jobs:
           FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
         run: |
           set -euo pipefail
-          curl -s \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
-            -H "Authorization: token $FORGEJOBOT_TOKEN" \
-            -o /tmp/comments.json || echo '[]' > /tmp/comments.json
+          # curl -s exits 0 even on HTTP errors, so we add -f and a
+          # JSON-validity check; if either fails, fall back to [] so
+          # the prompt builder doesn't choke.
+          if ! curl -fsS \
+              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
+              -H "Authorization: token $FORGEJOBOT_TOKEN" \
+              -o /tmp/comments.json \
+            || ! python3 -c "import json,sys; json.load(open('/tmp/comments.json'))" >/dev/null 2>&1; then
+            echo '[]' > /tmp/comments.json
+            echo "WARN: comments fetch failed or returned non-JSON; using empty list"
+          fi
 
       - name: Build triage prompt
         env:
@@ -289,10 +296,16 @@ jobs:
           FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
         run: |
           set -euo pipefail
-          curl -s \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
-            -H "Authorization: token $FORGEJOBOT_TOKEN" \
-            -o /tmp/comments.json || echo '[]' > /tmp/comments.json
+          # curl -s exits 0 even on HTTP errors; add -fS + JSON check
+          # and fall back to [] if anything goes wrong.
+          if ! curl -fsS \
+              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
+              -H "Authorization: token $FORGEJOBOT_TOKEN" \
+              -o /tmp/comments.json \
+            || ! python3 -c "import json,sys; json.load(open('/tmp/comments.json'))" >/dev/null 2>&1; then
+            echo '[]' > /tmp/comments.json
+            echo "WARN: comments fetch failed or returned non-JSON; using empty list"
+          fi
           python3 - > /tmp/fix.md <<'PYEOF'
           import os, json
           title = os.environ.get('ISSUE_TITLE', '')
