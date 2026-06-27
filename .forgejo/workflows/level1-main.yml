@@ -435,6 +435,11 @@ jobs:
           TAG="v$VERSION"
           BIN="$BIN_NAME"
 
+          if [ -z "${FORGEJO_TOKEN:-}" ]; then
+            echo "::error::FORGEJO_TOKEN (secrets.TAP_TOKEN) is empty; cannot create release"
+            exit 1
+          fi
+
           # Locate the artifact per language.
           case "$LANGUAGE" in
             rust)
@@ -456,23 +461,50 @@ jobs:
               ;;
           esac
 
-          cat > /tmp/release_payload.json << PYEOF
-          {
-            "tag_name": "$TAG",
-            "target_commitish": "$(git rev-parse --short HEAD)",
-            "name": "Release $TAG",
-            "body": $(python3 -c "import json; print(json.dumps(open('/tmp/release_notes.txt').read().strip()))")
-          }
+          # Build payload with python so the JSON encoding is always
+          # valid even if release_notes contains quotes, newlines, or
+          # unicode. The previous heredoc-with-$(python) trick lost the
+          # python exit code (cat always succeeded) and produced empty
+          # bodies on transient heredoc issues.
+          NOTES=$(cat /tmp/release_notes.txt 2>/dev/null || echo "")
+          if [ -z "$NOTES" ]; then
+            echo "::warning::release_notes.txt is missing or empty; using fallback body"
+            NOTES="Automated release v$VERSION"
+          fi
+          export TARGET_SHA NOTES
+          TARGET_SHA=$(git rev-parse HEAD)
+          python3 - > /tmp/release_payload.json <<PYEOF
+          import json, os
+          print(json.dumps({
+              "tag_name": "v$VERSION",
+              "target_commitish": os.environ['TARGET_SHA'],
+              "name": "Release v$VERSION",
+              "body": os.environ['NOTES'],
+          }, ensure_ascii=False))
           PYEOF
 
-          RELEASE=$(curl -fsS -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
+          echo "=== release payload ==="
+          cat /tmp/release_payload.json
+          echo
+
+          # POST release. We capture the HTTP status + body separately
+          # so we can print a useful error message instead of dying
+          # silently with curl -f's exit-22 on 4xx/5xx.
+          HTTP=$(curl -s -o /tmp/release_resp.json -w "%{http_code}" \
+            -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/json" \
-            -d @/tmp/release_payload.json)
-          echo "Release API response: $RELEASE"
+            --data-binary @/tmp/release_payload.json)
+          echo "release create HTTP $HTTP"
+          if [ "$HTTP" != "201" ]; then
+            echo "::error::release create returned HTTP $HTTP"
+            cat /tmp/release_resp.json
+            echo
+            exit 1
+          fi
 
-          RELEASE_ID=$(echo "$RELEASE" | \
-            python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))" 2>/dev/null || true)
+          RELEASE_ID=$(python3 -c "import json; print(json.load(open('/tmp/release_resp.json')).get('id',''))")
+          echo "release id: $RELEASE_ID"
 
           ASSET_NAME=$(basename "${ASSET:-binary}")
 
@@ -498,6 +530,8 @@ jobs:
               exit 1
             fi
             echo "asset uploaded: $ASSET_NAME"
+          else
+            echo "skipping asset upload: RELEASE_ID=$RELEASE_ID ASSET=$ASSET exists=$([ -f "${ASSET:-}" ] && echo yes || echo no)"
           fi
 
           # Brief pause to let Forgejo commit the release row before
