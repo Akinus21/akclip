@@ -17,3 +17,13 @@ mod windows;
 
 #[cfg(target_os = "windows")]
 pub use windows::{get_clipboard_content, set_clipboard_content};
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_clipboard_module_compiles() {
+        // Verify the clipboard module compiles correctly
+        // The actual functionality tests are in platform-specific modules
+        assert!(true);
+    }
+}
