@@ -26,14 +26,17 @@ env:
   GITHUB_REPOSITORY:     ${{ github.repository }}
 
 concurrency:
-  # Issue events: group per-issue so concurrent issue activity doesn't cancel.
-  # Push events: group per-branch so a fast follow-up push cancels
-  # the previous in-progress build/iterate run.
+  # Group per-issue so label/comment/edit activity for the same issue
+  # doesn't run in parallel. cancel-in-progress: true means a new
+  # issue event cancels any prior queued or running run for that
+  # issue, preventing the concurrency group from getting permanently
+  # stuck when one run fails to release the lock (a Forgejo Actions
+  # quirk that previously left "blocked" runs queued indefinitely).
   group: >-
     level3-${{ github.event_name == 'push' &&
     github.ref ||
     format('issue-{0}', github.event.issue.number) }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: true
 
 jobs:
   label_check:
