@@ -249,3 +249,5 @@ The workflow step is wrapped in `continue-on-error: true` so a tap push
 failure doesn't break the pipeline.
 
 (triggering tap sync test)
+
+(verify TAP_TOKEN sync works)
