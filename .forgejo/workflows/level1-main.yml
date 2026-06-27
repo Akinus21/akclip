@@ -474,11 +474,26 @@ jobs:
           ASSET_NAME=$(basename "${ASSET:-binary}")
 
           if [ -n "$RELEASE_ID" ] && [ -n "$ASSET" ] && [ -f "$ASSET" ]; then
-            curl -fsS -X POST \
-              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$ASSET_NAME" \
-              -H "Authorization: token $FORGEJO_TOKEN" \
-              -H "Content-Type: application/octet-stream" \
-              --data-binary "@$ASSET"
+            # Forgejo's release-assets API intermittently returns 500
+            # for fresh releases (commit not yet replicated). Retry with backoff.
+            HTTP=000
+            for attempt in 1 2 3 4 5; do
+              sleep $((attempt * 3))
+              HTTP=$(curl -s -o /tmp/upload_body.json -w "%{http_code}" \
+                -X POST \
+                "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$ASSET_NAME" \
+                -H "Authorization: token $FORGEJO_TOKEN" \
+                -H "Content-Type: application/octet-stream" \
+                --data-binary "@$ASSET")
+              echo "asset upload attempt $attempt: HTTP $HTTP"
+              if [ "$HTTP" = "201" ]; then break; fi
+              cat /tmp/upload_body.json 2>/dev/null
+              echo
+            done
+            if [ "$HTTP" != "201" ]; then
+              echo "::error::source asset upload failed for $ASSET_NAME after 5 attempts"
+              exit 1
+            fi
             echo "asset uploaded: $ASSET_NAME"
           fi
 
@@ -661,16 +676,26 @@ jobs:
             fi
             BOTTLE_NAME=$(basename "$BOTTLE")
             echo "uploading: $BOTTLE_NAME ($(stat -c%s "$BOTTLE") bytes)"
-            HTTP=$(curl -s -o /tmp/upload_body.json -w "%{http_code}" \
-              -X POST \
-              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
-              -H "Authorization: token $FORGEJO_TOKEN" \
-              -H "Content-Type: application/octet-stream" \
-              --data-binary "@$BOTTLE")
-            echo "  HTTP $HTTP"
-            if [ "$HTTP" != "201" ]; then
-              cat /tmp/upload_body.json
+            # Forgejo's release-assets API intermittently returns 500
+            # for fresh releases (commit not yet replicated to the read
+            # path used by the asset endpoint). Retry with backoff.
+            HTTP=000
+            for attempt in 1 2 3 4 5; do
+              sleep $((attempt * 3))
+              HTTP=$(curl -s -o /tmp/upload_body.json -w "%{http_code}" \
+                -X POST \
+                "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$BOTTLE_NAME" \
+                -H "Authorization: token $FORGEJO_TOKEN" \
+                -H "Content-Type: application/octet-stream" \
+                --data-binary "@$BOTTLE")
+              echo "  attempt $attempt: HTTP $HTTP"
+              if [ "$HTTP" = "201" ]; then break; fi
+              cat /tmp/upload_body.json 2>/dev/null
               echo
+            done
+            if [ "$HTTP" != "201" ]; then
+              echo "::error::bottle upload failed for $BOTTLE_NAME after 5 attempts"
+              exit 1
             fi
           done
 
