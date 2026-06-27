@@ -213,41 +213,26 @@ Whenever you add features, change CLI flags, or modify platform behavior:
 - **Formatting:** Run `cargo fmt` before committing.
 - **Linting:** Enforce `cargo clippy` warnings as errors in CI (`cargo clippy -- -D warnings`).
 
----
+
+## External Tap Sync
+
+The `formula-update` job automatically updates `Formula/<bin>.rb`
+in the external Homebrew tap repo (`vars.BREW_TAP_REPO`). It uses
+the `TAP_TOKEN` secret (a personal API token with write access to
+the tap repo) to push directly to the tap repo's main branch.
+
+**Why a separate token?** Forgejo Actions attributes all CI pushes
+to the `forgejo-actions` pseudo-user, which can't push cross-repo
+without explicit collaborator permission on the target repo.
+Using a personal token (which has the user's push rights) avoids
+this restriction.
+
+To configure:
+1. Create an API token in your Forgejo user settings with
+   `write:repository` scope (Settings → Applications → Generate Token).
+2. Add it as a repository secret named `TAP_TOKEN` (Settings →
+   Actions → Secrets).
+3. Set the repo variable `BREW_TAP_REPO` to `owner/tap-repo-name`.
+4. Set `BREW_TAP_BRANCH` (default: `main`) and `BREW_TAP_ENABLED=true`.
 
 *End of AGENTS.md*
-(triggered another CI run)
-test: verify AGit tap sync fix
-
-## Known Limitations
-
-### External tap sync requires manual intervention
-
-The `formula-update` job includes an optional tap sync that attempts to
-update the Homebrew tap repo (`vars.BREW_TAP_REPO`). The push to the tap
-repo (whether direct `git push` or AGit `HEAD:refs/for/<branch>/<topic>`)
-fails because Forgejo Actions runs all pushes as the `forgejo-actions`
-pseudo-user, which:
-
-- Is **not** in the tap repo's collaborators list (so direct `git push`
-  returns `pre-receive hook declined`)
-- Is **not** authorized to run the `proc-receive` hook (so AGit returns
-  `fail to run proc-receive hook`)
-
-**Workarounds:**
-1. **Disable tap sync** by setting `BREW_TAP_ENABLED=false`. The in-repo
-   `Formula/<bin>.rb` is still auto-updated; the tap must be synced
-   manually by a tap maintainer.
-2. **Add `forgejo-actions` as a collaborator to the tap repo** with
-   write access. This requires admin access to the tap repo. Note that
-   this only works for direct `git push`, not AGit.
-3. **Run a separate workflow on the tap repo** that polls the akclip
-   release API and pulls new releases in. Not implemented yet.
-4. **Use a deploy key + SSH** instead of HTTPS token. Not implemented yet.
-
-The workflow step is wrapped in `continue-on-error: true` so a tap push
-failure doesn't break the pipeline.
-
-(triggering tap sync test)
-
-(verify TAP_TOKEN sync works)
