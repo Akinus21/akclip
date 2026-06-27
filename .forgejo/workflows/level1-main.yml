@@ -800,22 +800,11 @@ jobs:
           fi
 
       - name: Sync formula to external tap repo
-<<<<<<< Updated upstream
-        continue-on-error: true
-        env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
-          TAP_REPO:      ${{ vars.BREW_TAP_REPO }}
-          TAP_BRANCH:    ${{ vars.BREW_TAP_BRANCH || 'main' }}
-          VERSION:       ${{ needs.release.outputs.version }}
-          BOT_NAME:      ${{ vars.BOT_NAME || 'devops-bot' }}
-          BOT_EMAIL:     ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-=======
         env:
           FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
           TAP_REPO: ${{ env.BREW_TAP_REPO }}
           TAP_BRANCH: ${{ env.BREW_TAP_BRANCH }}
           VERSION: ${{ needs.release.outputs.version }}
->>>>>>> Stashed changes
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -uo pipefail  # NOT -e; we want to capture errors, not abort
@@ -848,14 +837,6 @@ jobs:
               echo "::warning::commit failed; tap sync skipped"
               exit 0
             fi
-<<<<<<< Updated upstream
-            if ! git push origin "$TAP_BRANCH"; then
-              echo "::warning::Push to tap rejected (likely forgejo-actions user not a collaborator on tap repo)"
-              echo "::warning::Tap must be synced manually or by an admin action"
-              exit 0
-            fi
-            echo "synced formula to $TAP_REPO"
-=======
             # Push via AGit (refs/for/<branch>/<topic>) which opens a
             # PR instead of pushing directly. This works even when
             # the forgejo-actions user isn't a collaborator on the
@@ -871,7 +852,6 @@ jobs:
               echo "::warning::AGit push to tap failed"
               echo "::warning::Tap must be synced manually or by an admin action"
             fi
->>>>>>> Stashed changes
           else
             echo "no tap formula change"
           fi
