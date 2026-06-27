@@ -45,13 +45,13 @@ jobs:
       - name: Check labels (only auto-fix bug/enhancement)
         id: check
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
         run: |
           set -euo pipefail
           ISSUE_NUMBER="${{ github.event.issue.number }}"
           ISSUE_JSON=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" \
-            -H "Authorization: token $FORGEJO_TOKEN")
+            -H "Authorization: token $FORGEJOBOT_TOKEN")
           LABELS=$(echo "$ISSUE_JSON" | python3 -c "
           import sys, json
           try:
@@ -84,20 +84,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.FORGEJO_TOKEN }}
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
 
       - name: Build prompt (unified)
         env:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           ISSUE_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
         run: |
           set -euo pipefail
           COMMENTS_JSON=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
-            -H "Authorization: token $FORGEJO_TOKEN" || echo "[]")
+            -H "Authorization: token $FORGEJOBOT_TOKEN" || echo "[]")
           export COMMENTS_TEXT
           COMMENTS_TEXT=$(echo "$COMMENTS_JSON" | python3 -c "
           import sys, json
@@ -189,13 +189,13 @@ jobs:
     steps:
       - name: Acknowledge
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
         run: |
           set -euo pipefail
           jq -n '{body:"Thanks for reporting - a maintainer will investigate."}' > /tmp/c.json
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Authorization: token $FORGEJOBOT_TOKEN" \
             -H "Content-Type: application/json" -d @/tmp/c.json
 
   skip-notify:
@@ -205,7 +205,7 @@ jobs:
     steps:
       - name: Post skip reason
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           REASON: ${{ needs.triage.outputs.reason }}
         run: |
           set -euo pipefail
@@ -228,7 +228,7 @@ jobs:
           jq -n --arg body "$BODY" '{body:$body}' > /tmp/c.json
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/${{ github.event.issue.number }}/comments" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Authorization: token $FORGEJOBOT_TOKEN" \
             -H "Content-Type: application/json" -d @/tmp/c.json
 
   create-fix-branch:
@@ -239,7 +239,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.FORGEJO_TOKEN }}
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
 
       - name: Create branch off devops
         run: |
@@ -254,12 +254,12 @@ jobs:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
         run: |
           set -euo pipefail
           COMMENTS_JSON=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
-            -H "Authorization: token $FORGEJO_TOKEN" || echo "[]")
+            -H "Authorization: token $FORGEJOBOT_TOKEN" || echo "[]")
           export COMMENTS_TEXT
           COMMENTS_TEXT=$(echo "$COMMENTS_JSON" | python3 -c "
           import sys, json
@@ -422,7 +422,7 @@ jobs:
       - name: Open PR issue-N -> devops
         if: success()
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           BRANCH: ${{ needs.triage.outputs.branch_name }}
           BASE:   ${{ env.DEVOPS_BRANCH }}
           ISSUE:  ${{ github.event.issue.number }}
@@ -430,7 +430,7 @@ jobs:
           set -euo pipefail
           EXISTING=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$BRANCH&base=$BASE" \
-            -H "Authorization: token $FORGEJO_TOKEN")
+            -H "Authorization: token $FORGEJOBOT_TOKEN")
           COUNT=$(echo "$EXISTING" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
           if [ "$COUNT" -gt 0 ]; then
             echo "PR already open for $BRANCH -> $BASE - skipping."
@@ -446,7 +446,7 @@ jobs:
           }))
           PYEOF
           RESP=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Authorization: token $FORGEJOBOT_TOKEN" \
             -H "Content-Type: application/json" \
             -d @/tmp/pr_body.json)
           echo "$RESP"
@@ -464,7 +464,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.FORGEJO_TOKEN }}
+          token: ${{ secrets.FORGEJOBOT_TOKEN }}
 
       - name: Setup Rust
         if: hashFiles('Cargo.toml') != ''
@@ -597,7 +597,7 @@ jobs:
     steps:
       - name: Open PR issue-N -> devops
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJOBOT_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
           HEAD: ${{ github.ref_name }}
           BASE: ${{ env.DEVOPS_BRANCH }}
         run: |
@@ -609,7 +609,7 @@ jobs:
           fi
           EXISTING=$(curl -s \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$HEAD&base=$BASE" \
-            -H "Authorization: token $FORGEJO_TOKEN")
+            -H "Authorization: token $FORGEJOBOT_TOKEN")
           COUNT=$(echo "$EXISTING" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
           if [ "$COUNT" -gt 0 ]; then
             echo "PR already open for $HEAD -> $BASE - skipping."
@@ -625,7 +625,7 @@ jobs:
           }))
           PYEOF
           RESP=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Authorization: token $FORGEJOBOT_TOKEN" \
             -H "Content-Type: application/json" \
             -d @/tmp/pr_body.json)
           if echo "$RESP" | grep -q '"id"'; then
