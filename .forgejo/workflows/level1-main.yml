@@ -826,16 +826,18 @@ jobs:
 
       - name: Sync formula to external tap repo
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          # Use AKCLIP_TAP_TOKEN (the maintainer's personal token)
+          # instead of secrets.FORGEJO_TOKEN. The forgejo-actions user's
+          # token can't push cross-repo, but the maintainer's token
+          # works for direct push to the tap repo.
+          TAP_TOKEN: ${{ secrets.AKCLIP_TAP_TOKEN }}
           TAP_REPO: ${{ env.BREW_TAP_REPO }}
           TAP_BRANCH: ${{ env.BREW_TAP_BRANCH }}
           VERSION: ${{ needs.release.outputs.version }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -uo pipefail  # NOT -e; we want to capture errors, not abort
-          # Skip when BREW_TAP_REPO is unset/empty. (Step-level if:
-          # with vars.X expressions doesn't reliably evaluate in
-          # Forgejo Actions; check inside the script instead.)
+          # Skip when BREW_TAP_REPO is unset/empty.
           if [ -z "${TAP_REPO:-}" ]; then
             echo "BREW_TAP_REPO not set; skipping tap sync"
             exit 0
@@ -845,7 +847,7 @@ jobs:
           rm -rf "$TAP_DIR"
           if ! git clone \
             -b "$TAP_BRANCH" \
-            "https://akinus:${FORGEJO_TOKEN}@forge.akinus21.com/${TAP_REPO}.git" \
+            "https://akinus:${TAP_TOKEN}@forge.akinus21.com/${TAP_REPO}.git" \
             "$TAP_DIR"; then
             echo "::warning::Failed to clone tap repo; tap sync skipped"
             exit 0
@@ -862,20 +864,11 @@ jobs:
               echo "::warning::commit failed; tap sync skipped"
               exit 0
             fi
-            # Push via AGit (refs/for/<branch>/<topic>) which opens a
-            # PR instead of pushing directly. This works even when
-            # the forgejo-actions user isn't a collaborator on the
-            # tap repo. The PR can then be merged by a maintainer
-            # (or auto-merge if the tap repo's branch protection
-            # allows it).
-            TOPIC="formula-v${VERSION}"
-            if git push origin "HEAD:refs/for/${TAP_BRANCH}/${TOPIC}" \
-                       -o "title=Update akclip formula to v${VERSION}" \
-                       -o "description=Auto-synced from akinus/akclip release v${VERSION}." 2>&1; then
-              echo "tap PR opened for v${VERSION} on $TAP_REPO"
+            if git push origin "$TAP_BRANCH"; then
+              echo "synced formula to $TAP_REPO"
             else
-              echo "::warning::AGit push to tap failed"
-              echo "::warning::Tap must be synced manually or by an admin action"
+              echo "::warning::Push to tap rejected (token may lack write access)"
+              echo "::warning::Tap must be synced manually"
             fi
           else
             echo "no tap formula change"
