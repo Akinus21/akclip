@@ -217,3 +217,4 @@ Whenever you add features, change CLI flags, or modify platform behavior:
 
 *End of AGENTS.md*
 (triggered another CI run)
+test: verify AGit tap sync fix
