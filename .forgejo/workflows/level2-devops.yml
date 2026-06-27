@@ -8,15 +8,19 @@ on:
 # vars.* keys. This workflow uses:
 #   DEVOPS_BRANCH  - source branch (default: devops)
 #   MAIN_BRANCH    - target branch for the PR (default: main)
+#   OPENCODE_MODEL - optional model override for `opencode run --model`
+#
+# The AI integration uses the local `opencode` CLI. opencode has full
+# file-tool access: it reads the codebase itself, decides what to
+# change, and edits files directly. The workflow then commits the
+# diff and pushes it.
 #
 env:
-  OLLAMA_BASE_URL: ${{ vars.OLLAMA_BASE_URL || 'https://ollama.akinus21.com/api/generate' }}
-  OLLAMA_MODEL:    ${{ vars.OLLAMA_MODEL || 'minimax-m2.7:cloud' }}
-  BOT_NAME:        ${{ vars.BOT_NAME || 'devops-bot' }}
-  BOT_EMAIL:       ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-  DEVOPS_BRANCH:   ${{ vars.DEVOPS_BRANCH || 'devops' }}
-  MAIN_BRANCH:     ${{ vars.MAIN_BRANCH || 'main' }}
-  HELPERS:         .forgejo/workflows/_helpers.py
+  BOT_NAME:              ${{ vars.BOT_NAME || 'devops-bot' }}
+  BOT_EMAIL:             ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+  DEVOPS_BRANCH:         ${{ vars.DEVOPS_BRANCH || 'devops' }}
+  MAIN_BRANCH:           ${{ vars.MAIN_BRANCH || 'main' }}
+  OPENCODE_MODEL:        ${{ vars.OPENCODE_MODEL || '' }}
   GITHUB_SERVER_URL:     ${{ github.server_url }}
   GITHUB_REPOSITORY:     ${{ github.repository }}
 
@@ -98,38 +102,46 @@ jobs:
           for iter in 1 2 3; do
             echo "=== AI-fix iteration $iter ==="
 
-            cat > /tmp/build_fix_payload.py << 'PYPROMPT'
-          import json, os
+            python3 - > /tmp/aifix.md <<'PYEOF'
           try:
-              log = open("/tmp/build.log", "rb").read()[-3000:].decode("utf-8", errors="replace")
+              with open('/tmp/build.log', 'rb') as f:
+                  log = f.read()[-12000:].decode('utf-8', errors='replace')
           except Exception:
-              log = "No build log."
-          payload = {
-              "model": os.environ["OLLAMA_MODEL"],
-              "stream": False,
-              "prompt": (
-                  "The build below failed. Return ONLY JSON: "
-                  "{\"changes\": [{\"file\": \"path\", \"operation\": "
-                  "\"create|modify|delete\", \"content\": \"...\"}]}\n\n"
-                  + "Build log:\n" + log
-              ),
-          }
-          print(json.dumps(payload))
-          PYPROMPT
-            python3 /tmp/build_fix_payload.py > /tmp/fix_payload.json
+              log = 'No build log available.'
+          print('# Task')
+          print()
+          print('The build below failed. Read the source code, find the root cause, and fix it.')
+          print('Do not output JSON. Edit files directly using your tools.')
+          print()
+          print('# Workflow')
+          print()
+          print('1. Read the relevant source files. The build log points at the first error - trace it back to the offending code.')
+          print('2. Make the minimal fix.')
+          print('3. After editing, run `cargo build --release` to confirm the fix. If you changed behavior, run `cargo test` too.')
+          print('4. Do not commit. The workflow commits and pushes the diff after opencode returns.')
+          print()
+          print('# Rules')
+          print()
+          print('- Make the minimal change that fixes the build.')
+          print('- Do NOT edit `AGENTS.md`, `.forgejo/workflows/*`, or `Formula/*`.')
+          print('- Do NOT modify `Cargo.toml` version.')
+          print()
+          print('# Build log (last 12KB)')
+          print()
+          print('```')
+          print(log.rstrip())
+          print('```')
+          PYEOF
 
-            for i in $(seq 1 5); do
-              HTTP=$(curl -s -o /tmp/fix_resp.json -w "%{http_code}" \
-                -X POST "$OLLAMA_BASE_URL" \
-                -H "Content-Type: application/json" \
-                -d @/tmp/fix_payload.json || echo "000")
-              if [ "$HTTP" = "200" ] && grep -q '"response"' /tmp/fix_resp.json; then
-                break
-              fi
-              sleep 20
-            done
-
-            python3 "$HELPERS" apply /tmp/fix_resp.json || true
+            MODEL_ARG=""
+            if [ -n "$OPENCODE_MODEL" ]; then
+              MODEL_ARG="--model $OPENCODE_MODEL"
+            fi
+            opencode run "$(cat /tmp/aifix.md)" \
+              --format default \
+              --pure \
+              --dangerously-skip-permissions \
+              $MODEL_ARG || true
 
             git config user.name  "$BOT_NAME"
             git config user.email "$BOT_EMAIL"
@@ -137,6 +149,8 @@ jobs:
             if ! git diff --staged --quiet; then
               git commit -m "fix(ci): AI build-fix iteration $iter"
               git push
+            else
+              echo "opencode produced no changes this iteration."
             fi
 
             set +e

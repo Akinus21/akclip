@@ -9,7 +9,7 @@
 # What it does:
 #   1. Resolves the target (existing path or clones a git URL).
 #   2. Creates a `devops` branch off the default branch if missing.
-#   3. Copies .forgejo/workflows/level{1,2,3}-*.yml + _helpers.py
+#   3. Copies .forgejo/workflows/level{1,2,3}-*.yml
 #      into the target repo.
 #   4. Optionally writes a Formula/<name>.rb stub.
 #   5. Commits + pushes the changes.
@@ -109,7 +109,7 @@ git checkout "$DEV_BRANCH" 2>/dev/null || git checkout -b "$DEV_BRANCH"
 
 # ---------- copy workflow files ----------
 mkdir -p .forgejo/workflows
-for f in level1-main.yml level2-devops.yml level3-issues.yml _helpers.py; do
+for f in level1-main.yml level2-devops.yml level3-issues.yml; do
   cp "$WORKFLOW_SRC/$f" ".forgejo/workflows/$f"
   echo "Copied .forgejo/workflows/$f"
 done
@@ -162,7 +162,7 @@ fi
 
 echo
 echo "=== Installed ==="
-echo "  Workflows: .forgejo/workflows/{level1-main,level2-devops,level3-issues,_helpers}.{yml,py}"
+echo "  Workflows: .forgejo/workflows/{level1-main,level2-devops,level3-issues}.yml"
 echo "  Dev branch: $DEV_BRANCH"
 echo "  Default branch: $DEFAULT_BRANCH"
 echo
