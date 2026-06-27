@@ -826,11 +826,10 @@ jobs:
 
       - name: Sync formula to external tap repo
         env:
-          # Use AKCLIP_TAP_TOKEN (the maintainer's personal token)
-          # instead of secrets.FORGEJO_TOKEN. The forgejo-actions user's
-          # token can't push cross-repo, but the maintainer's token
-          # works for direct push to the tap repo.
-          TAP_TOKEN: ${{ secrets.AKCLIP_TAP_TOKEN }}
+          # Use TAP_TOKEN (the maintainer's cross-repo token) instead
+          # of the forgejo-actions pseudo-user's auto-token, which
+          # can't push to external repos.
+          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
           TAP_REPO: ${{ env.BREW_TAP_REPO }}
           TAP_BRANCH: ${{ env.BREW_TAP_BRANCH }}
           VERSION: ${{ needs.release.outputs.version }}
