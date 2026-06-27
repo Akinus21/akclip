@@ -1,6 +1,6 @@
 [package]
 name = "akclip"
-version = "0.0.68"
+version = "0.0.69"
 authors = ["Akinus21 <your.email@example.com>"]
 edition = "2021"
 
