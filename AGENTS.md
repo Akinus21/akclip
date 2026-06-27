@@ -236,3 +236,5 @@ To configure:
 4. Set `BREW_TAP_BRANCH` (default: `main`) and `BREW_TAP_ENABLED=true`.
 
 *End of AGENTS.md*
+
+(trigger level1 test with TAP_TOKEN)
