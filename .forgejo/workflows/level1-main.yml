@@ -602,8 +602,13 @@ jobs:
         if: needs.detect.outputs.language == 'rust'
         run: |
           set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends \
+          # Drop sudo: the rust-ci job image is expected to run as root
+          # (rust-slim base) and already has apt-get available. If the
+          # image ever runs as a non-root user, this will fail loudly
+          # instead of silently producing broken cross binaries.
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=""; fi
+          $SUDO apt-get update -q
+          $SUDO apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - name: Build x86_64 binary
