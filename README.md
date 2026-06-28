@@ -80,7 +80,10 @@ Hello, World!
 
 ### Write Command Output to Clipboard
 
-Run a command and copy its stdout to the clipboard:
+Run a command and copy its stdout to the clipboard. The arguments after
+`akclip` are joined and executed through the system shell, so shell
+features like pipes, joins, redirections, line-continuations, and globbing
+all work as you would expect:
 
 ```bash
 akclip <command> [arguments...]
@@ -94,9 +97,18 @@ akclip cat file.txt
 # Copy string to clipboard
 akclip echo "Hello, World!"
 
-# Copy results of a complex pipeline
-akclip date
-akclip whoami
+# Piped commands (the shell runs the whole pipeline)
+akclip "ps -aux | grep akclip"
+
+# Joined commands
+akclip "echo first && echo second"
+
+# Multi-line continuations
+akclip "command 1 \
+    command 2"
+
+# Copy the output of a previous command via stdin
+ps -aux | grep akclip | akclip
 ```
 
 ### Command-Line Options
