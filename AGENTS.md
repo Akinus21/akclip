@@ -112,6 +112,10 @@ After install, configure repo variables and (only if you use a homebrew tap) the
 
 The workflows auto-detect Rust, Go, Node, and Python from the presence of `Cargo.toml`, `go.mod`, `package.json`, `pyproject.toml` / `setup.py`. For other languages the build steps log a "no build configured" message and skip — add support by extending the `case` statements in `level1-main.yml` (and the matching steps in level2 / level3).
 
+### Validated end-to-end (akclip)
+
+Level 1 of this pipeline was validated end-to-end on commit `a14293e` (push to `main`). All jobs ran green: `detect` → `build-iterate` → `release` (bumped 0.0.79 → 0.0.80, cut release, uploaded akclip asset) → `bottles` (x86_64 + arm64 Linux bottles uploaded) → `tidy`. See the commit log for the actual run IDs.
+
 The version-source dispatch reads from:
 - Rust: `Cargo.toml`
 - Node: `package.json`
