@@ -102,6 +102,24 @@ jobs:
       branch_name: ${{ steps.parse.outputs.branch_name }}
       reason: ${{ steps.parse.outputs.reason }}
     steps:
+      - name: Preflight opencode and github.token
+        run: |
+          set -euo pipefail
+          command -v opencode >/dev/null 2>&1 || {
+            echo "::error::opencode CLI not on PATH; install it on the runner and ensure the directory is on PATH."
+            exit 1
+          }
+          [ -n "${{ github.token }}" ] || { echo "::error::github.token is empty"; exit 1; }
+
+      # Shallow checkout so opencode can read the source code and
+      # make an informed triage decision. Without this the workspace
+      # is empty and opencode conservatively chooses action=skip
+      # (which is what happened on the first end-to-end test).
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ github.token }}
+
       - name: Fetch issue comments
         env:
           FORGEJO_TOKEN: ${{ github.token }}
