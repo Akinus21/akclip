@@ -35,7 +35,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          token: ${{ github.token }}
+
+      - name: Preflight opencode and github.token
+        run: |
+          set -euo pipefail
+          command -v opencode >/dev/null 2>&1 || {
+            echo "::error::opencode CLI not on PATH; install it on the runner and ensure the directory is on PATH."
+            exit 1
+          }
+          [ -n "${{ github.token }}" ] || { echo "::error::github.token is empty"; exit 1; }
 
       - name: Setup Rust
         if: hashFiles('Cargo.toml') != ''
@@ -178,7 +187,7 @@ jobs:
     steps:
       - name: Open PR devops -> main
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          FORGEJO_TOKEN: ${{ github.token }}
           HEAD: ${{ env.DEVOPS_BRANCH }}
           BASE: ${{ env.MAIN_BRANCH }}
         run: |
@@ -221,7 +230,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 50
-          token: ${{ secrets.FORGEJOBOT_TOKEN }}
+          token: ${{ github.token }}
 
       - name: Capture commit messages on this branch
         id: scan
@@ -238,14 +247,19 @@ jobs:
 
       - name: Find Fixes/Closes markers and close referenced issues
         env:
-          FORGEJO_TOKEN: ${{ secrets.FORGEJOBOT_TOKEN }}
+          FORGEJO_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           COMMITS: ${{ steps.scan.outputs.commits }}
           ISSUE_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
           ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
           MAIN_BRANCH: ${{ vars.MAIN_BRANCH || 'main' }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
+          if [ -z "${GITHUB_SERVER_URL:-}" ]; then
+            echo "::error::GITHUB_SERVER_URL is empty; cannot close issues via API"
+            exit 1
+          fi
           echo "=== Scanning commit messages for Fixes/Closes #N ==="
           echo "$COMMITS"
 
@@ -253,12 +267,13 @@ jobs:
           FORGEJO_TOKEN="$FORGEJO_TOKEN" \
           REPO="$REPO" \
           ISSUE_PREFIX="$ISSUE_PREFIX" \
+          GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
           python3 - << 'PYEOF'
           import os, re, sys, json, urllib.request, urllib.error
 
           TOKEN  = os.environ['FORGEJO_TOKEN']
           REPO   = os.environ['REPO']
-          SERVER = os.environ.get('GITHUB_SERVER_URL', 'http://forgejo:3000')
+          SERVER = os.environ['GITHUB_SERVER_URL']
           commits = os.environ.get('COMMITS', '')
 
           issue_nums = sorted(set(int(m.group(1)) for m in re.finditer(

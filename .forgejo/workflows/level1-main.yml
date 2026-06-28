@@ -150,6 +150,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Preflight opencode on PATH
+        run: |
+          command -v opencode >/dev/null 2>&1 || {
+            echo "::error::opencode CLI not on PATH; install it on the runner and ensure the directory is on PATH."
+            exit 1
+          }
+
       - name: Setup Rust
         if: needs.detect.outputs.language == 'rust'
         uses: https://github.com/dtolnay/rust-toolchain@stable
@@ -296,6 +303,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Preflight opencode and github.token
+        run: |
+          command -v opencode >/dev/null 2>&1 || {
+            echo "::error::opencode CLI not on PATH; install it on the runner and ensure the directory is on PATH."
+            exit 1
+          }
+          [ -n "${{ github.token }}" ] || { echo "::error::github.token is empty"; exit 1; }
+
       - name: Setup Rust
         if: needs.detect.outputs.language == 'rust'
         uses: https://github.com/dtolnay/rust-toolchain@stable
@@ -441,7 +456,8 @@ jobs:
           BIN="$BIN_NAME"
 
           if [ -z "${FORGEJO_TOKEN:-}" ]; then
-            echo "::error::FORGEJO_TOKEN (secrets.TAP_TOKEN) is empty; cannot create release"
+            echo "::error::FORGEJO_TOKEN (github.token) is empty; cannot create release"
+            echo "::error::ensure forgejo-actions auto-token is enabled on the runner"
             exit 1
           fi
 
@@ -860,6 +876,7 @@ jobs:
           TAP_REPO: ${{ env.BREW_TAP_REPO }}
           TAP_BRANCH: ${{ env.BREW_TAP_BRANCH }}
           VERSION: ${{ needs.release.outputs.version }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -uo pipefail  # NOT -e; we want to capture errors, not abort
@@ -869,12 +886,16 @@ jobs:
             exit 0
           fi
 
+          # Derive the tap URL host from github.server_url so this
+          # works on any Forgejo/Gitea host, not just forge.akinus21.com.
+          # The tap repo lives on the SAME host as this repo.
+          TAP_HOST=$(echo "$GITHUB_SERVER_URL" | sed -E 's|^https?://||; s|/$||; s|:.*$||')
+          TAP_URL="https://x-access-token:${TAP_TOKEN}@${TAP_HOST}/${TAP_REPO}.git"
+          echo "tap clone URL host: ${TAP_HOST}"
+
           TAP_DIR="/tmp/tap_work"
           rm -rf "$TAP_DIR"
-          if ! git clone \
-            -b "$TAP_BRANCH" \
-            "https://akinus:${TAP_TOKEN}@forge.akinus21.com/${TAP_REPO}.git" \
-            "$TAP_DIR"; then
+          if ! git clone -b "$TAP_BRANCH" "$TAP_URL" "$TAP_DIR"; then
             echo "::warning::Failed to clone tap repo; tap sync skipped"
             exit 0
           fi
@@ -915,9 +936,18 @@ jobs:
           FORGEJO_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
-          SERVER="${GITHUB_SERVER_URL:-http://forgejo:3000}"
+          # Don't silently fall back to a placeholder URL; a wrong
+          # server would otherwise cause API calls to fail with
+          # connection errors while the job still reports green.
+          if [ -z "${GITHUB_SERVER_URL:-}" ] || [ "$GITHUB_SERVER_URL" = "http://forgejo:3000" ]; then
+            echo "::error::GITHUB_SERVER_URL is unset or defaulted to placeholder: '$GITHUB_SERVER_URL'"
+            echo "::error::tidy cannot talk to the Forgejo API. Check runner / Forgejo Actions configuration."
+            exit 1
+          fi
+          SERVER="$GITHUB_SERVER_URL"
 
           python3 - << 'PYEOF'
           import os, json, urllib.request, urllib.error
@@ -925,7 +955,7 @@ jobs:
 
           TOKEN      = os.environ['FORGEJO_TOKEN']
           REPO       = os.environ['REPO']
-          SERVER     = os.environ.get('GITHUB_SERVER_URL', 'http://forgejo:3000')
+          SERVER     = os.environ['GITHUB_SERVER_URL']
           PREFIX     = os.environ.get('ISSUE_BRANCH_PREFIX', 'issue-')
           STALE_DAYS = 30
           TRACK      = {'bug', 'enhancement'}

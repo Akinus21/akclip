@@ -106,7 +106,7 @@ The installer:
 4. Optionally writes a `Formula/<name>.rb` stub (with `WITH_FORMULA=1`).
 5. Commits and pushes to `<DEVOPS_BRANCH>`.
 
-After install, configure repo variables and the secret `FORGEJOBOT_TOKEN` in the target repo's Forgejo UI. The runner must have `opencode` installed at `/var/home/gabriel/.opencode/bin/opencode` with a configured provider.
+After install, configure repo variables and (only if you use a homebrew tap) the secret `TAP_TOKEN` in the target repo's Forgejo UI. The runner must have `opencode` installed at `/var/home/gabriel/.opencode/bin/opencode` (or wherever — it just needs to be on `$PATH` for the runner user) with a configured provider. The `forgejo-actions` auto-token must also be enabled on the runner so `${{ github.token }}` resolves to a usable token for in-repo operations.
 
 ### Language support
 
@@ -226,6 +226,14 @@ without explicit collaborator permission on the target repo.
 Using a personal token (which has the user's push rights) avoids
 this restriction.
 
+**Token strategy across the pipeline:**
+- **In-repo writes** (release API, asset upload, PR creation, branch
+  deletion, label toggling, comment posting, branch pushes) use
+  `${{ github.token }}` — the `forgejo-actions` auto-user. Requires
+  `forgejo-actions` to be enabled on the runner. No extra secret needed.
+- **Cross-repo writes** (the external homebrew tap) use
+  `secrets.TAP_TOKEN` — a maintainer's PAT scoped to the tap repo.
+
 To configure:
 1. Create an API token in your Forgejo user settings with
    `write:repository` scope (Settings → Applications → Generate Token).
@@ -233,6 +241,9 @@ To configure:
    Actions → Secrets).
 3. Set the repo variable `BREW_TAP_REPO` to `owner/tap-repo-name`.
 4. Set `BREW_TAP_BRANCH` (default: `main`) and `BREW_TAP_ENABLED=true`.
+
+The tap host is derived from `github.server_url` so the workflow
+works on any Forgejo/Gitea host (not just `forge.akinus21.com`).
 
 *End of AGENTS.md*
 
