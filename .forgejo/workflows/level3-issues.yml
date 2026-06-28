@@ -416,11 +416,36 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add -A
           if ! git diff --staged --quiet; then
-            git commit -m "fix(ai): address #${{ github.event.issue.number }} [release-bot-skip]"
+            # Include 'Fixes #N' so the level2 close-merged-issue job
+            # can find this issue when the devops->main PR merges.
+            # The create-fix-branch job below also closes the issue
+            # directly via the API (belt-and-suspenders).
+            git commit -m "fix(ai): Fixes #${{ github.event.issue.number }} [release-bot-skip]"
             git push origin "$BRANCH"
           else
             echo "AI produced no changes; nothing to commit."
           fi
+
+      - name: Close issue with summary
+        if: success()
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ISSUE_NUM="${{ github.event.issue.number }}"
+          echo "Closing issue #$ISSUE_NUM (a PR has been opened from the AI fix branch)"
+          jq -n --arg body "Auto-closed: an AI-generated fix has been opened as a PR against the devops branch. Merge it to land the change." \
+            '{body:$body}' > /tmp/c.json
+          curl -s -X POST \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUM/comments" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" -d @/tmp/c.json > /dev/null
+          curl -s -X PATCH \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUM" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"state":"closed"}' > /dev/null
+          echo "issue #$ISSUE_NUM closed"
 
       # Open issue-N -> devops PR directly from this run. We don't
       # rely on the forgejo-actions user's push re-triggering the
