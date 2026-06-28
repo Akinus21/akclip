@@ -169,9 +169,31 @@ fn main() {
 mod tests {
     use super::*;
     use std::env;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Path to the compiled test binary so we can exec it and capture output.
+    /// We resolve it by walking up from the test binary to `target/release/`
+    /// where the `akclip` binary lives.
+    fn binary_path() -> std::path::PathBuf {
+        if let Ok(p) = std::env::var("CARGO_BIN_EXE_akclip") {
+            return std::path::PathBuf::from(p);
+        }
+        let exe = std::env::current_exe().expect("current_exe");
+        // test binary lives at <target>/release/deps/akclip-<hash>
+        let deps = exe.parent().expect("deps parent");
+        let release = deps.parent().expect("release parent");
+        release.join("akclip")
+    }
 
     #[test]
     fn test_read_env_var_some() {
+        let _g = lock_env();
         env::set_var("AKCLIP_TEST_VAR", "test_value");
         let result = read_env_var("AKCLIP_TEST_VAR");
         assert_eq!(result, Some("test_value".to_string()));
@@ -180,25 +202,95 @@ mod tests {
 
     #[test]
     fn test_read_env_var_none() {
+        let _g = lock_env();
         env::remove_var("AKCLIP_NONEXISTENT_VAR");
         let result = read_env_var("AKCLIP_NONEXISTENT_VAR");
         assert_eq!(result, None);
     }
 
     #[test]
-    fn test_print_version_output() {
-        // Capture stdout
-        let output = std::process::Command::new("cargo")
-            .args(["test", "--", "--nocapture", "test_print_version_output"])
-            .current_dir(".")
-            .output();
-        // Just verify print_version doesn't panic
-        print_version();
+    fn test_print_version_includes_name() {
+        let output = std::process::Command::new(binary_path())
+            .arg("--version")
+            .env_remove("AKCLIP_GET_CMD")
+            .env_remove("AKCLIP_SET_CMD")
+            .output()
+            .expect("failed to spawn akclip --version");
+        assert!(output.status.success(), "--version did not exit 0");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("akclip"), "--version output missing 'akclip': {:?}", stdout);
+        assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "--version missing version: {:?}", stdout);
     }
 
     #[test]
-    fn test_print_help_output() {
-        // Just verify print_help doesn't panic
-        print_help();
+    fn test_print_help_non_empty_output() {
+        let output = std::process::Command::new(binary_path())
+            .arg("--help")
+            .env_remove("AKCLIP_GET_CMD")
+            .env_remove("AKCLIP_SET_CMD")
+            .output()
+            .expect("failed to spawn akclip --help");
+        assert!(output.status.success(), "--help did not exit 0");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.is_empty(), "--help produced empty stdout");
+        assert!(stdout.contains("Usage"), "--help output missing 'Usage': {:?}", stdout);
+    }
+
+    #[test]
+    fn test_print_version_non_empty_output() {
+        let output = std::process::Command::new(binary_path())
+            .arg("--version")
+            .env_remove("AKCLIP_GET_CMD")
+            .env_remove("AKCLIP_SET_CMD")
+            .output()
+            .expect("failed to spawn akclip --version");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.is_empty(), "--version produced empty stdout");
+    }
+
+    #[test]
+    fn test_no_args_with_get_cmd_empty_output_exits_zero() {
+        let _g = lock_env();
+        env::set_var("AKCLIP_GET_CMD", "true");
+        env::remove_var("AKCLIP_SET_CMD");
+        let output = std::process::Command::new(binary_path())
+            .env("AKCLIP_GET_CMD", "true")
+            .env_remove("AKCLIP_SET_CMD")
+            .output()
+            .expect("failed to spawn akclip");
+        env::remove_var("AKCLIP_GET_CMD");
+        assert!(output.status.success(), "expected exit 0, got {:?}", output.status);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout, "", "expected empty stdout, got {:?}", stdout);
+    }
+
+    #[test]
+    fn test_no_args_with_get_cmd_failure_exits_nonzero() {
+        let _g = lock_env();
+        env::set_var("AKCLIP_GET_CMD", "false");
+        env::remove_var("AKCLIP_SET_CMD");
+        let output = std::process::Command::new(binary_path())
+            .env("AKCLIP_GET_CMD", "false")
+            .env_remove("AKCLIP_SET_CMD")
+            .output()
+            .expect("failed to spawn akclip");
+        env::remove_var("AKCLIP_GET_CMD");
+        assert!(!output.status.success(), "expected non-zero exit, got 0");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.is_empty(), "expected error on stderr, got empty");
+    }
+
+    #[test]
+    fn test_no_args_with_get_cmd_echoes_stdout() {
+        let _g = lock_env();
+        let output = std::process::Command::new(binary_path())
+            .env("AKCLIP_GET_CMD", "whoami")
+            .env_remove("AKCLIP_SET_CMD")
+            .output()
+            .expect("failed to spawn akclip");
+        env::remove_var("AKCLIP_GET_CMD");
+        assert!(output.status.success(), "expected exit 0, got {:?}", output.status);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.is_empty(), "expected non-empty stdout, got empty");
     }
 }
