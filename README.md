@@ -4,211 +4,107 @@ A lightweight, cross-platform command-line tool for reading from and writing to 
 
 ## Description
 
-**AKClip** is a fast, minimal clipboard utility that provides a simple interface to interact with your system's clipboard directly from the terminal. It supports reading clipboard contents and writing text to the clipboard across macOS, Linux, and Windows.
+**AKClip** copies text to and from the clipboard from the terminal. Pass a command and get its output on the clipboard, or run with no arguments to read what's currently there.
 
-### Features
-
-- **Cross-platform support**: Works on macOS, Linux, and Windows
-- **Simple CLI interface**: Run a command and copy its output to clipboard, or read clipboard contents
-- **Zero dependencies at runtime**: Single binary distribution
-- **Fast and efficient**: Built in Rust for performance and safety
+Supports macOS, Linux, and Windows.
 
 ## Installation
 
-### macOS / Linux
-
-#### Homebrew (Recommended)
+### macOS / Linux — Homebrew (Recommended)
 
 ```bash
-# Add the tap (one-time)
+# Add the Forgejo tap
 brew tap akinus/forgejo https://forge.akinus21.com/akinus/homebrew-akinus21-forge.git
 
-# Install akclip
+# Install
 brew install akinus/forgejo/akclip
 
-# Upgrade later
+# Upgrade
 brew update && brew upgrade akinus/forgejo/akclip
 ```
 
-#### From Source
+### Linux — Homebrew on Forgejo
 
 ```bash
-# Clone the repository
-git clone https://github.com/Akinus21/akclip.git
-cd akclip
+brew tap akinus/forgejo https://forge.akinus21.com/akinus/homebrew-akinus21-forge.git
+brew install akinus/forgejo/akclip
+```
 
-# Build release
+### From Source
+
+```bash
 cargo build --release
-
-# The binary will be at target/release/akclip
+./target/release/akclip --help
 ```
 
 ### Windows
 
-#### From Release
-
-Download the pre-built binary from the [Releases page](https://github.com/Akinus21/akclip/releases) and add it to your PATH.
-
-#### From Source
-
-```powershell
-# Clone the repository
-git clone https://github.com/Akinus21/akclip.git
-cd akclip
-
-# Build release
-cargo build --release
-```
+Download a release binary from the [Releases page](https://forge.akinus21.com/akinus/akclip/releases) and add it to your PATH.
 
 ## Usage
 
-AKClip provides a simple interface: run a command and copy its output to the clipboard, or read the current clipboard contents.
-
-### Read Clipboard Contents
-
-Read the current clipboard content and output to stdout:
+### Read clipboard
 
 ```bash
 akclip
+# outputs the current clipboard contents
 ```
 
-**Example:**
-```bash
-$ akclip
-Hello, World!
-```
+### Write to clipboard
 
-### Write Command Output to Clipboard
-
-Run a command and copy its stdout to the clipboard. The arguments after
-`akclip` are joined and executed through the system shell, so shell
-features like pipes, joins, redirections, line-continuations, and globbing
-all work as you would expect:
+Pass a command — its stdout is captured and written to the clipboard:
 
 ```bash
-akclip <command> [arguments...]
-```
-
-**Examples:**
-```bash
-# Copy file contents to clipboard
+# Copy file contents
 akclip cat file.txt
 
-# Copy string to clipboard
+# Copy a string
 akclip echo "Hello, World!"
 
-# Piped commands (the shell runs the whole pipeline)
-akclip "ps -aux | grep akclip"
+# Pipe output
+ps aux | akclip
 
-# Joined commands
+# Complex shell expressions work too
 akclip "echo first && echo second"
-
-# Multi-line continuations
-akclip "command 1 \
-    command 2"
-
-# Copy the output of a previous command via stdin
-ps -aux | grep akclip | akclip
+akclip "ps aux | grep akclip"
 ```
 
-### Command-Line Options
+AKClip joins all arguments with a space and runs them through the shell, so pipes, redirects, and other shell features work as expected.
 
-| Command | Description |
-|---------|-------------|
-| `akclip` | Read and output clipboard contents |
-| `akclip <cmd>` | Run command and copy its output to clipboard |
-| `akclip help` | Display help information |
+## Platform Details
 
-## Platform-Specific Details
-
-### macOS
-
-AKClip uses the native `pbcopy` and `pbpaste` commands under the hood for optimal performance and integration with the macOS clipboard system.
-
-### Linux
-
-AKClip supports `xclip` or `wl-copy` (Wayland) for clipboard operations. Ensure one of these tools is installed on your system.
-
-### Windows
-
-AKClip uses PowerShell commands for clipboard operations on Windows systems.
+| Platform | Tool used |
+|----------|-----------|
+| macOS | `pbcopy` / `pbpaste` |
+| Linux (X11) | `xclip` |
+| Linux (Wayland) | `wl-copy` |
+| Windows | PowerShell |
 
 ## Configuration
 
-### Environment Variables
+Override the clipboard commands with environment variables:
 
-AKClip respects the following environment variables for customization:
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AKCLIP_GET_CMD` | platform-specific | Command to read clipboard |
+| `AKCLIP_SET_CMD` | platform-specific | Command to write clipboard |
 
-| Variable | Description |
-|----------|-------------|
-| `AKCLIP_GET_CMD` | Custom command for getting clipboard content |
-| `AKCLIP_SET_CMD` | Custom command for setting clipboard content |
-
-## Troubleshooting
-
-### "Clipboard is empty" error on Linux
-
-Ensure you have `xclip` or `wl-copy` installed:
-
+Example:
 ```bash
-# For xclip (X11)
-sudo apt install xclip    # Debian/Ubuntu
-sudo dnf install xclip    # Fedora
-
-# For wl-copy (Wayland)
-sudo apt install wl-copy  # Debian/Ubuntu
-sudo dnf install wl-copy  # Fedora
-```
-
-### Build errors
-
-Make sure you have Rust installed:
-
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-
-Then retry the build:
-
-```bash
-cargo build --release
+AKCLIP_GET_CMD="xclip -selection clipboard -o" \
+AKCLIP_SET_CMD="xclip -selection clipboard" \
+  akclip
 ```
 
 ## Development
 
-### Building from Source
-
 ```bash
-# Clone the repository
-git clone https://github.com/Akinus21/akclip.git
-cd akclip
-
-# Build in debug mode
-cargo build
-
-# Run tests
-cargo test
-
-# Build release binary
 cargo build --release
-```
-
-### Code Format
-
-```bash
+cargo test
 cargo fmt
-```
-
-### Linting
-
-```bash
 cargo clippy -- -D warnings
 ```
 
 ## License
 
-MIT License
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
+MIT
