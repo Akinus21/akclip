@@ -186,3 +186,7 @@ echo "     - 'opencode' CLI on PATH (e.g. /var/home/<runner-user>/.opencode/bin/
 echo "     - 'opencode' configured with at least one provider/model"
 echo "     - 'forgejo-actions' auto-token enabled (so \${{ github.token }} resolves)"
 echo "     - 'jq' installed (used by triage / skip-notify jobs)"
+echo "     - The runner must have a 'rust-ci' label registered pointing at"
+echo "       ghcr.io/akinus21/rust-ci:latest (or your equivalent job image with"
+echo "       rustc, cargo, opencode, jq pre-installed). The pipeline uses"
+echo "       'runs-on: rust-ci' for that reason."

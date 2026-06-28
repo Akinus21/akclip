@@ -48,7 +48,7 @@ concurrency:
 jobs:
   label_check:
     if: github.event_name == 'issues'
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     outputs:
       relevant: ${{ steps.check.outputs.relevant }}
     steps:
@@ -96,7 +96,7 @@ jobs:
   triage:
     needs: label_check
     if: github.event_name == 'issues' && needs.label_check.outputs.relevant == 'true'
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     outputs:
       action: ${{ steps.parse.outputs.action }}
       branch_name: ${{ steps.parse.outputs.branch_name }}
@@ -235,7 +235,7 @@ jobs:
   comment:
     needs: triage
     if: github.event_name == 'issues' && needs.triage.outputs.action == 'comment'
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     steps:
       - name: Acknowledge
         env:
@@ -251,7 +251,7 @@ jobs:
   skip-notify:
     needs: triage
     if: github.event_name == 'issues' && needs.triage.outputs.action == 'skip'
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     steps:
       - name: Post skip reason
         env:
@@ -284,7 +284,7 @@ jobs:
   create-fix-branch:
     needs: triage
     if: github.event_name == 'issues' && needs.triage.outputs.action == 'fix'
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     steps:
       - uses: actions/checkout@v4
         with:
@@ -451,7 +451,7 @@ jobs:
 
   build-iterate:
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     steps:
       - uses: actions/checkout@v4
         with:
@@ -604,7 +604,7 @@ jobs:
   create-pr:
     needs: build-iterate
     if: github.event_name == 'push' && needs.build-iterate.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     steps:
       - name: Open PR issue-N -> devops
         env:

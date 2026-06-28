@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   build-iterate:
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     steps:
       - uses: actions/checkout@v4
         with:
@@ -183,7 +183,7 @@ jobs:
   create-pr:
     needs: build-iterate
     if: needs.build-iterate.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     steps:
       - name: Open PR devops -> main
         env:
@@ -225,7 +225,7 @@ jobs:
   close-merged-issue:
     needs: create-pr
     if: needs.create-pr.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: rust-ci
     steps:
       - uses: actions/checkout@v4
         with:

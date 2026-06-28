@@ -106,7 +106,7 @@ The installer:
 4. Optionally writes a `Formula/<name>.rb` stub (with `WITH_FORMULA=1`).
 5. Commits and pushes to `<DEVOPS_BRANCH>`.
 
-After install, configure repo variables and (only if you use a homebrew tap) the secret `TAP_TOKEN` in the target repo's Forgejo UI. The runner must have `opencode` installed at `/var/home/gabriel/.opencode/bin/opencode` (or wherever — it just needs to be on `$PATH` for the runner user) with a configured provider. The `forgejo-actions` auto-token must also be enabled on the runner so `${{ github.token }}` resolves to a usable token for in-repo operations.
+After install, configure repo variables and (only if you use a homebrew tap) the secret `TAP_TOKEN` in the target repo's Forgejo UI. The runner host must have a runner registered with the label `rust-ci` pointing at a Docker image that has `rustc`, `cargo`, `opencode`, `jq`, `git`, and `curl` pre-installed (see `Dockerfile.rust-ci` in the devops repo for an example). The `forgejo-actions` auto-token must also be enabled on the runner so `${{ github.token }}` resolves to a usable token for in-repo operations.
 
 ### Language support
 
