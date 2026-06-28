@@ -228,6 +228,33 @@ mod tests {
         release.join("akclip")
     }
 
+    /// Absolute path to the AKCLIP_SET_CMD shim used by the integration
+    /// tests. The shim simply exits 0 so the set path succeeds regardless
+    /// of the argument shape (joined command string or piped stdin payload).
+    const SHIM_PATH: &str = "/tmp/opencode/echo-arg.sh";
+
+    /// Ensure `/tmp/opencode/echo-arg.sh` exists and is executable. The shim
+    /// is invoked as AKCLIP_SET_CMD; it only needs to exit 0.
+    fn ensure_shim() {
+        let path = std::path::Path::new(SHIM_PATH);
+        if path.exists() {
+            return;
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, "#!/bin/sh\nexit 0\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
+    }
+
     #[test]
     fn test_read_env_var_some() {
         let _g = lock_env();
@@ -356,10 +383,11 @@ mod tests {
     fn test_no_args_with_piped_stdin_writes_to_clipboard() {
         let _g = lock_env();
         env::remove_var("AKCLIP_GET_CMD");
-        // Use a shim that just echoes its first arg so the AKCLIP_SET_CMD path
-        // succeeds regardless of whether the binary treats the arg as a
-        // filename or text.
-        let shim = "/tmp/opencode/echo-arg.sh";
+        // Use a shim that just exits 0 so the AKCLIP_SET_CMD path succeeds
+        // regardless of whether the binary treats the arg as a filename or
+        // text.
+        ensure_shim();
+        let shim = SHIM_PATH;
         env::set_var("AKCLIP_SET_CMD", shim);
         let mut child = std::process::Command::new(binary_path())
             .env_remove("AKCLIP_GET_CMD")
@@ -389,7 +417,8 @@ mod tests {
     #[test]
     fn test_command_with_shell_pipe() {
         let _g = lock_env();
-        let shim = "/tmp/opencode/echo-arg.sh";
+        ensure_shim();
+        let shim = SHIM_PATH;
         env::remove_var("AKCLIP_GET_CMD");
         env::set_var("AKCLIP_SET_CMD", shim);
         let output = std::process::Command::new(binary_path())
@@ -412,7 +441,8 @@ mod tests {
     #[test]
     fn test_command_with_shell_and_join() {
         let _g = lock_env();
-        let shim = "/tmp/opencode/echo-arg.sh";
+        ensure_shim();
+        let shim = SHIM_PATH;
         env::remove_var("AKCLIP_GET_CMD");
         env::set_var("AKCLIP_SET_CMD", shim);
         let output = std::process::Command::new(binary_path())
@@ -431,7 +461,8 @@ mod tests {
     #[test]
     fn test_command_with_shell_line_continuation() {
         let _g = lock_env();
-        let shim = "/tmp/opencode/echo-arg.sh";
+        ensure_shim();
+        let shim = SHIM_PATH;
         env::remove_var("AKCLIP_GET_CMD");
         env::set_var("AKCLIP_SET_CMD", shim);
         let output = std::process::Command::new(binary_path())
