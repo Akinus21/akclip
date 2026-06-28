@@ -156,7 +156,7 @@ akclip/
 
 ### Local Build (for debugging)
 ```bash
-cd /home/akinus/dockge-stacks/dev-stack/projects/akclip
+cd /var/home/gabriel/Projects/akclip
 cargo build --release
 ./target/release/akclip --help
 ```
@@ -182,7 +182,7 @@ cargo build --release
 The `gh` CLI is not authenticated in the CI environment, so use SSH directly with the provided key.
 
 ```bash
-cd /home/akinus/dockge-stacks/dev-stack/projects/akclip
+cd /var/home/gabriel/Projects/akclip
 git add -A
 git commit -m "<description>"
 GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" \
@@ -193,11 +193,7 @@ git push origin main
 
 ## Secrets & Configuration Management
 - **SSH key** for Git operations: `/home/akinus/.ssh/github`
-- **Project‑specific secrets** (e.g., API tokens for the webhook) are stored in:
-  ```
-  /home/akinus/dockge-stacks/dev-stack/.secrets
-  ```
-  The repository contains a symlink `.secrets` pointing to that location. Do **not** commit real secrets; rely on the symlink.
+- **Project‑specific secrets** (e.g., API tokens for the webhook) are stored on the runner host at `/home/akinus/docker/devops-stack/.secrets`. The repository contains a symlink `.secrets` pointing to that location. Do **not** commit real secrets; rely on the symlink.
 
 ## Documentation Updates
 Whenever you add features, change CLI flags, or modify platform behavior:
