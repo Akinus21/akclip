@@ -294,17 +294,7 @@ jobs:
           PR_BODY="Automated PR to merge the devops branch into main."
 
           # Create PR via API
-          python3 - > /tmp/pr_payload.json <<PYEOF
-          import json
-          print(json.dumps({
-              "title": "$PR_TITLE",
-              "head": "$DEVOPS_BRANCH",
-              "base": "$MAIN_BRANCH",
-              "body": """$PR_BODY
-
-              Closes #$ISSUE_NUM"""
-          }, ensure_ascii=False))
-          PYEOF
+          python3 -c "import json; print(json.dumps({\"title\": \"$PR_TITLE\", \"head\": \"$DEVOPS_BRANCH\", \"base\": \"$MAIN_BRANCH\", \"body\": \"$PR_BODY\n\nCloses #$ISSUE_NUM\"}, ensure_ascii=False))" > /tmp/pr_payload.json
 
           echo "=== PR payload ==="
           cat /tmp/pr_payload.json
@@ -331,27 +321,7 @@ jobs:
             cat /tmp/pr_response.json
             echo "=== end raw response ==="
             # Try multiple JSON paths: .url, .html_url, .data.url
-            EXISTING_PR_URL=$(python3 -c "
-import json, sys
-data = json.load(open('/tmp/pr_response.json'))
-# Try various common URL field names
-for key in ['url', 'html_url', 'data.url', 'pull_request.url']:
-    try:
-        val = data
-        for k in key.split('.'):
-            val = val[k]
-        if val:
-            print(val)
-            sys.exit(0)
-    except (KeyError, TypeError):
-        continue
-# Fallback: grep for any URL in the response
-import re
-text = json.dumps(data)
-matches = re.findall(r'https?://[^\"'\''\\s]+', text)
-if matches:
-    print(matches[0])
-" 2>&1 || echo "")
+            EXISTING_PR_URL=$(python3 -c "import json, sys, re; data = json.load(open('/tmp/pr_response.json')); val = None; [val := data.get(k) or (val.get(k) if isinstance(val, dict) else None) for k in ['url', 'html_url', 'data.url', 'pull_request.url'] if val is None]; print(val or (re.findall(r'https?://[^\"'\''\\\s]+', json.dumps(data)) or [''])[0])" 2>&1 || echo "")
             set +x
             echo "EXTRACTED_PR_URL='$EXISTING_PR_URL'"
             if [ -n "$EXISTING_PR_URL" ]; then
