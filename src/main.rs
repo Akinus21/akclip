@@ -243,7 +243,7 @@ mod tests {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(path, "#!/bin/sh\nexit 0\n");
+        let _ = std::fs::write(path, "#!/bin/sh\ncat > /dev/null\nexit 0\n");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
