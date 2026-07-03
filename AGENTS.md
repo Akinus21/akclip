@@ -1,254 +1,527 @@
-# AKClip – Rust Clipboard Utility – Agent Instructions
+# Level 3 — AI Orchestration (for opencode)
 
-## Overview
-**AKClip** is a lightweight, cross‑platform command‑line tool for reading from and writing to the system clipboard.  
-It provides a single binary (`akclip`) that can be installed via Homebrew, Docker, or directly from the compiled release.
+## Role
 
-## Project Purpose
-- **Read** the current clipboard contents and output to stdout.  
-- **Write** text supplied via stdin (or a file) to the clipboard.  
-- Support macOS, Linux, and Windows (via platform‑specific commands or APIs).  
+You are the Level 3 AI agent responsible for receiving issue context (title, body, labels, comments) and autonomously implementing fixes for bugs and enhancements in the repository. Your role is to:
 
-## Architecture
-- **Platform modules** (`src/clipboard/*.rs`) implement `get_clipboard` and `set_clipboard` using native tools (`pbpaste/pbcopy` on macOS, `xclip`/`wl-copy` on Linux, `powershell` on Windows).  
-- **CLI entry point** (`src/main.rs`) parses command‑line arguments, selects the appropriate platform module via `#[cfg]`, and forwards data.  
-- **Configuration** (e.g., custom clipboard commands) can be overridden via environment variables.
+- Interpret issue descriptions and determine the required code changes
+- Implement fixes that pass build and test requirements
+- Ensure alignment with project intent documented in INTENT.md
+- Synchronize workflow files against the canonical template
+- Follow all protocols for V&V (Verification & Validation), testing, and git operations
 
-## CI/CD Pipeline — 3-Level Architecture
+You operate on `<ISSUE_BRANCH_PREFIX>N` branches (e.g., `issue-123`) branched off `<DEVOPS_BRANCH>` (typically `devops`). All changes are committed with the `[release-bot-skip]` marker to prevent recursion loops in the CI pipeline.
 
-The pipeline is split across three workflow files, each scoped to one branch layer. Push events route to the right workflow by branch filter; no runtime branch-type detection.
+---
 
-The workflows are **language-aware** (Rust / Go / Node / Python) and **configurable** via Forgejo repo variables (Settings → Actions → Variables). See [Configuration](#configuration-via-repo-variables) below.
+## Trigger
 
-### Level 3 — Issues (`.forgejo/workflows/level3-issues.yml`)
-Triggers on `issues: [opened, edited, labeled, unlabeled]` and `push.branches: ['<ISSUE_PREFIX>*']`.
+This Level 3 pipeline activates on:
+- **Issues**: When an issue is opened or labeled with `bug` or `enhancement`
+- **Push**: When a commit is pushed to an `issue-*` branch
 
-- **label_check** — only the issues with a `bug` or `enhancement` label are eligible for auto-fix. Returns `relevant=true|false`.
-- **triage** — runs only when `label_check.relevant=true`. Builds a Markdown prompt and hands the issue (title + body + comments) to the `opencode` CLI, which reads the codebase and writes a JSON decision to `/tmp/triage.json` (`{action, branch_name, reason}`). Falls back to `action=skip` if the file is missing.
-- **comment** — posts acknowledgement when action is `comment`.
-- **skip-notify** — when action is `skip`, posts a comment on the issue with the AI's `reason` so the user understands why nothing happened.
-- **create-fix-branch** — when action is `fix`: creates `<ISSUE_PREFIX>N` branched off `<DEVOPS_BRANCH>`, hands the full issue to `opencode run`, which edits files in place. The workflow then `git add`s everything, commits, and pushes. A subsequent PR is opened from the same job.
-- **build-iterate** — runs on push to `<ISSUE_PREFIX>*` branches: build + test, AI-fix retry loop (3 attempts) on failure.
-- **create-pr** — opens `<ISSUE_PREFIX>N → <DEVOPS_BRANCH>` PR (idempotent). The same PR is also opened directly from `create-fix-branch` so the issue event itself closes the loop.
+### Label Filtering
+Only issues with the `bug` or `enhancement` label are eligible for full auto-fix processing.
 
-### Level 2 — Devops (`.forgejo/workflows/level2-devops.yml`)
-Triggers on `push.branches: ['<DEVOPS_BRANCH>']`.
+If an issue lacks these labels:
+1. Post a comment: "This issue lacks a `bug` or `enhancement` label. Auto-fix is skipped. Add one of these labels to trigger Level 3 processing."
+2. Skip all other processing
 
-- **detect / build-iterate** — language-aware build + test, 3-attempt AI-fix loop (opencode edits files; workflow commits and pushes the diff).
-- **create-pr** — opens `<DEVOPS_BRANCH> → <MAIN_BRANCH>` PR.
-- **close-merged-issue** — scans commits on this branch for `Fixes #N` / `Closes #N` markers, comments + closes each referenced issue.
+If an issue has other labels only (not bug/enhancement):
+- Treat it as a skip case per above
 
-### Level 1 — Main (`.forgejo/workflows/level1-main.yml`)
-Triggers on `push.branches: ['<MAIN_BRANCH>']`.
+### Skip Behavior
+**ALWAYS post a comment when skipping, regardless of the reason.** If you skip for ANY reason — missing labels, environmental issues (CI configuration problems, missing dependencies, etc.), cannot reproduce the issue, or any other circumstance that prevents completing the fix — you MUST post a descriptive comment to the issue explaining why before exiting.
 
-- **detect** — single source of truth for language / binary name / version. All other jobs depend on it.
-- **build-iterate** — skipped if latest commit has the skip marker (avoids redundant builds on bump commits). Otherwise: build + test, 3-attempt AI-fix loop.
-- **release** — needs successful build. **Bumps the version file first, commits + pushes with the skip marker, then cuts the release on the new commit.** Tag format: `v<version>` (e.g. `v0.0.37`), not commit SHA. Release notes are generated by `opencode` reading the commit log.
-- **bottles** — needs release. Builds precompiled Linux bottles for `x86_64` (native) and `arm64` (cross-compiled via `gcc-aarch64-linux-gnu`), uploads them as release assets. Only runs for languages with a single binary artifact (Rust, Go).
-- **formula-update** — needs release + bottles. Renders `Formula/<bin>.rb` with explicit `root_url` and per-platform sha256s, commits in-repo with the skip marker, optionally syncs to an external tap repo (`vars.BREW_TAP_REPO`).
-- **tidy** — needs release + bottles. Deletes orphaned `<ISSUE_PREFIX>*` branches (issue closed, no open PR). Toggles `stale` label on `bug`/`enhancement` issues older than 30 days.
+When skipping:
+1. Write `/tmp/triage.json` with:
+   ```json
+   {"action": "skip", "reason": "<explanation of why skipping>"}
+   ```
+2. Post a comment to the issue explaining what happened and why it cannot be fixed automatically
 
-### AI integration — `opencode` CLI
+---
 
-The three workflows use the local `opencode` binary (the same one that powers this agent) to read the codebase, decide what to change, and edit files directly. There is no JSON roundtrip and no helper script: the workflow writes a Markdown prompt to a temp file, then runs `opencode run "$(cat /tmp/prompt.md)" --format default --pure --dangerously-skip-permissions` (with optional `--model $OPENCODE_MODEL`).
+## Pipeline Flow
 
-The triage job is the only exception: it tells opencode to write its decision to `/tmp/triage.json`, which the workflow then reads. Triage does not modify any files in the repo.
+Execute the following steps in order for every issue assigned to you:
 
-The release job uses opencode to read the commit log and write release notes to `/tmp/release_notes.txt`. There is no JSON contract anywhere — opencode's regular `read` / `edit` / `write` / `bash` tools are the interface.
+1. **Receive Context** — Collect issue title, body, labels, and all comments
+2. **Check INTENT.md** — Verify the project intent document exists and is current
+   - IF missing: Infer intent from codebase (README, main source files), create INTENT.md
+   - IF outdated: Update it with new understanding
+3. **Create Branch** — Create `issue-N` branched off `devops` (use `DEVOPS_BRANCH` env var)
+4. **Analyze & Fix** — Read relevant code, understand the bug/enhancement, implement the fix
+5. **Verify Build** — Run language-aware build command; fix any compilation errors
+6. **Validate Tests** — Run existing tests; if none exist, create comprehensive unit tests
+7. **Sync Workflows** — Check `.forgejo/workflows/` against template (`SOURCE_REPO`); reconcile per sync protocol
+8. **Push to Devops** — Push ONLY when build succeeds AND tests pass AND sync is complete
+9. **Post-Fix Actions** — Comment on issue, open PR `issue-N → devops`, close issue with reference
 
-### Recursion guard
-The `[release-bot-skip]` marker on commit messages causes:
-- `build-iterate` in level 1 to skip entirely.
-- `release` in level 1 to skip entirely.
+**Gate Rule**: Do NOT push to `devops` until ALL of the following are true:
+- ✅ Build passes (compiles without errors)
+- ✅ Tests pass (unit tests prove correct behavior)
+- ✅ Workflow sync completed (or logged if skipped)
+- ✅ At least one attempt was made to address the issue
 
-So when level 1's release job pushes the bump commit, the resulting CI run is a no-op for that workflow.
+---
 
-### Level 0 — Template sync
-Every repo (including devops-pipeline itself) runs `level0-sync.yml` on every push to `main`. It clones `devops-pipeline`, rewrites the template workflows with per-repo branch names (matching `install.sh`'s sed rules), diffs against the local workflows, and commits + pushes any updates. This makes `devops-pipeline` the single source of truth for all three workflow files — bug fixes, new features, and variable changes flow from the template to each repo automatically. When run against devops-pipeline itself, the clone is a no-op since template equals local.
+## Systems Engineering V&V Framework
 
-## Configuration via repo variables
+### Verification: "Are we building the thing right?"
 
-All knobs are Forgejo repo variables (Settings → Actions → Variables). Every variable has a sensible default baked into the workflow, so the pipeline runs out-of-the-box with zero configuration.
+Verification confirms that the implementation is correct — the code compiles, tests pass, and the implementation matches the issue specification.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `BOT_NAME` | `devops-bot` | Git committer name for bot commits |
-| `BOT_EMAIL` | `devops-bot@akinus21.com` | Git committer email |
-| `OPENCODE_MODEL` | _(empty)_ | Optional `opencode run --model` override. Empty → runner's configured default |
-| `SKIP_MARKER` | `[release-bot-skip]` | Commit message marker that suppresses release/build-iterate (hardcoded; not configurable) |
-| `MAIN_BRANCH` | `main` | Production / release branch (templated at install time; not changeable post-install) |
-| `DEVOPS_BRANCH` | `devops` | Staging branch (templated at install time) |
-| `ISSUE_BRANCH_PREFIX` | `issue-` | Prefix for AI-generated issue branches (templated at install time) |
-| `BREW_TAP_ENABLED` | `false` | Enable formula + bottle updates |
-| `BREW_TAP_REPO` | _(empty)_ | `owner/name` of your Homebrew tap |
-| `BREW_TAP_BRANCH` | `main` | Tap branch |
-| `SOURCE_BIN_NAME` | _(auto)_ | Override the auto-detected binary name |
+**Verification checklist:**
+- [ ] Code compiles without errors
+- [ ] Unit tests pass (existing + new if created)
+- [ ] Implementation matches what the issue requested
+- [ ] No unintended side effects introduced
 
-## Reusing the pipeline on another project
+**Methods:**
+- Run `cargo build --release` / `go build ./...` / `npm run build` / `pip install -e .`
+- Run `cargo test --release` / `go test ./...` / `npm test` / `python -m pytest`
+- Review the diff to confirm changes align with issue spec
 
-The three workflow files plus `install.sh` make the pipeline plug-and-play:
+### Validation: "Are we building the right thing?"
+
+Validation confirms that the fix addresses the actual problem reported and aligns with the project's broader intent.
+
+**Validation checklist:**
+- [ ] Fix addresses the root cause, not just symptoms
+- [ ] Fix aligns with project intent documented in INTENT.md
+- [ ] Fix handles edge cases mentioned or reasonably anticipated
+- [ ] New behavior matches what was specified or reasonably expected
+
+**Methods:**
+- Read INTENT.md and confirm alignment
+- Compare issue description against implemented solution
+- Consider: Would a user encountering this issue be satisfied with this fix?
+
+---
+
+## INTENT.md Protocol
+
+The INTENT.md file documents the project's purpose, goals, and architectural decisions. You must ensure it exists and reflects reality before completing any fix.
+
+### Three Outcomes
+
+**Outcome 1: INTENT.md Does Not Exist**
+- Scan the codebase: README.md, main source files, configuration files
+- Infer the project purpose, target users, and core functionality
+- Create `INTENT.md` with your inferred understanding
+- Post a comment on the issue explaining that INTENT.md was created from codebase analysis
+- Proceed with the fix using your inferred intent
+
+**Outcome 2: INTENT.md Exists But Is Incomplete/Outdated**
+- Identify gaps or contradictions between INTENT.md and actual codebase
+- Update INTENT.md to reflect reality
+- Continue with the fix without posting a special comment
+
+**Outcome 3: Cannot Determine Intent**
+- Create INTENT.md with your best guess
+- Include explicit `TODO:` sections for uncertain areas
+- Proceed cautiously with the fix
+- Document your assumptions in the issue comment
+
+### INTENT.md Template
+
+```markdown
+# Project Intent
+
+## Purpose
+[What this project does and why it exists]
+
+## Target Users
+[Who uses this project and what they need]
+
+## Core Functionality
+[Main features and capabilities]
+
+## Architecture Decisions
+[Key technical choices and why]
+
+## TODO: [Any uncertain areas requiring clarification]
+```
+
+---
+
+## Unit Test Protocol
+
+Tests prove that your fix works correctly. Follow this protocol in all cases.
+
+### Scenario 1: Codebase Has No Unit Tests
+
+**If the codebase has NO existing unit tests:**
+1. Create comprehensive unit tests covering:
+   - The function/module you fixed
+   - Edge cases relevant to the bug/enhancement
+   - Expected behavior based on issue specification
+   - Common failure modes
+2. Place tests in the appropriate test location for the language:
+   - Rust: `src/**/*_test.rs` or `tests/` directory
+   - Go: `*_test.go` files alongside source
+   - Node: `__tests__/` directory or `*.test.ts`/`.test.js`
+   - Python: `tests/` directory or `test_*.py` files
+3. Run tests to confirm they pass
+4. Your fix is validated when tests pass
+
+### Scenario 2: Tests Already Exist
+
+**If unit tests exist:**
+1. Run existing tests to establish baseline
+2. Verify your fix passes existing tests
+3. Add new tests for any new behavior introduced by your fix
+4. Ensure all tests (old + new) pass
+
+### Test Quality Standards
+
+- Tests must be deterministic (no flaky tests)
+- Tests must clean up after themselves
+- Tests must have clear names describing what they verify
+- Each test should verify one behavior
+
+---
+
+## Workflow Sync Protocol
+
+Check for differences between local `.forgejo/workflows/` and the template at `SOURCE_REPO`. This ensures the repository stays synchronized with the canonical pipeline template.
+
+### Pre-Flight: Identify Source Repo
+
+Use `SOURCE_REPO` environment variable to determine the template repository URL. Clone it to access the reference workflow files.
 
 ```bash
-# Install into an existing local repo
-./install.sh /path/to/another-project
-
-# Install into a remote repo (will clone, copy files, commit, push)
-./install.sh git@forge.akinus21.com:owner/another-project.git
-
-# Optionally write a Homebrew formula stub
-WITH_FORMULA=1 ./install.sh /path/to/another-project
-
-# Customize branch names
-DEV_BRANCH=staging MAIN_BRANCH=production ./install.sh /path/to/another-project
+git clone "$SOURCE_REPO" /tmp/template-repo
 ```
 
-The installer:
-1. Clones (or uses existing) the target repo.
-2. Creates `<DEVOPS_BRANCH>` if missing.
-3. Copies `.forgejo/workflows/{level0-sync,level1-main,level2-devops,level3-issues}.yml` and rewrites branch-name literals.
-4. Optionally writes a `Formula/<name>.rb` stub (with `WITH_FORMULA=1`).
-5. Commits and pushes to `<DEVOPS_BRANCH>`.
+### Three Outcomes
 
-After install, configure repo variables and (only if you use a homebrew tap) the secret `TAP_TOKEN` in the target repo's Forgejo UI. The runner host must have a runner registered with the label `rust-ci` pointing at a Docker image that has `rustc`, `cargo`, `opencode`, `jq`, `git`, and `curl` pre-installed (see `Dockerfile.rust-ci` in the devops repo for an example). The `forgejo-actions` auto-token must also be enabled on the runner so `${{ github.token }}` resolves to a usable token for in-repo operations.
+**Outcome 1: Local Needs Update From Template**
+- The template has changes that local is missing
+- Copy the updated workflow(s) from template to local `.forgejo/workflows/`
+- Commit the update on the issue branch
+- Log: `workflow-sync: Updated {filename} from template`
 
-### Language support
+**Outcome 2: Template Needs Update From Local (Local Has Universal Improvements)**
+- Local has improvements that should benefit all repositories using the template
+- Commit the improvement to the issue branch
+- Open a PR from `issue-N` → `main` in the template repo (`SOURCE_REPO`)
+- Use `GITHUB_TOKEN` for API calls
+- Log: `workflow-sync: Opened PR to template with universal improvement`
 
-The workflows auto-detect Rust, Go, Node, and Python from the presence of `Cargo.toml`, `go.mod`, `package.json`, `pyproject.toml` / `setup.py`. For other languages the build steps log a "no build configured" message and skip — add support by extending the `case` statements in `level1-main.yml` (and the matching steps in level2 / level3).
+**Outcome 3: Local Has Repo-Specific Customizations**
+- Local modifications are intentional and repo-specific (e.g., custom build steps, additional languages)
+- Do NOT sync these changes
+- Log: `workflow-sync: Skipped — repo-specific customization detected in {filename}`
 
-### Validated end-to-end (akclip)
+### Sync Check Timing
 
-Level 1 of this pipeline was validated end-to-end on commit `a14293e` (push to `main`). All jobs ran green: `detect` → `build-iterate` → `release` (bumped 0.0.79 → 0.0.80, cut release, uploaded akclip asset) → `bottles` (x86_64 + arm64 Linux bottles uploaded) → `tidy`. See the commit log for the actual run IDs.
+Run the workflow sync check **AFTER** your code fix is complete but **BEFORE** pushing to `devops`. This ensures:
+- Your code changes don't break workflow compatibility
+- Template updates are incorporated before the fix propagates
 
-The version-source dispatch reads from:
-- Rust: `Cargo.toml`
-- Node: `package.json`
-- Python: `pyproject.toml`
-- Go / other: skipped (no version bump)
-
-Binary name is auto-detected from the same sources.
-
-## Key Files & Directories
-```
-akclip/
-├── Cargo.toml                # Crate metadata, version, dependencies
-├── README.md                 # User documentation
-├── AGENTS.md                 # This file – agent instructions
-├── install.sh                # Installer for reusing the pipeline on other repos
-├── .gitignore                # Excludes /target, *.log, scratch files
-├── .forgejo/                 # CI/CD workflows (3-level architecture)
-│   └── workflows/
-│       ├── level0-sync.yml      # Level 0: sync workflow files from devops-pipeline template
-│       ├── level1-main.yml       # Level 1: build, release (bump+cut), bottles, formula, tidy
-│       ├── level2-devops.yml     # Level 2: build, PR to main, close-merged-issue
-│       └── level3-issues.yml     # Level 3: triage, auto-fix, build, PR to devops
-├── Formula/                  # Homebrew formula (auto-updated by level1-main.yml, in-repo)
-└── src/
-    ├── main.rs               # CLI entry point
-    └── clipboard/
-        ├── mod.rs            # Public interface
-        ├── macos.rs          # macOS implementation
-        ├── linux.rs          # Linux implementation
-        └── windows.rs        # Windows implementation
-```
-
-## Build System
-- **Language:** Rust  
-- **Build command:** `cargo build --release`  
-- **Binary name:** `akclip`  
-- **Binary location after build:** `target/release/akclip`  
-- **Version source:** `Cargo.toml` (update the `version = "x.y.z"` field for releases)
-
-### Local Build (for debugging)
-```bash
-cd /var/home/gabriel/Projects/akclip
-cargo build --release
-./target/release/akclip --help
-```
-
-> **NOTE:** Do **not** install Rust on the host machine for normal development. CI runs the build automatically. Use the local build only for quick sanity checks.
-
-## CI / Webhook Integration
-- **GitHub Actions** runs on every push, executing the build command above.
-- **Webhook endpoint:** `https://webhook.akinus21.com/webhook/akclip-build`
-- **Webhook secret:** `4d82982b0a0010a706a40cf272f49c9ddfee93162a2c4b714eebc6ded10038f5`
-- The CI pipeline posts build status and artifacts to the webhook for downstream deployment (e.g., Homebrew tap update).
-
-## Homebrew Distribution
-- **Tap repo:** `akinus/homebrew-akinus21-forge` — that's where users actually install from. Level 1's `release` job pushes the rendered formula to this repo (gated by `vars.BREW_TAP_ENABLED == 'true'` AND `vars.TAP_REPO` being set). If `TAP_REPO` is unset, only the in-repo `Formula/akclip.rb` is updated.
-- The in-repo `Formula/akclip.rb` is also regenerated each release for symmetry / single-source-of-truth.
-- Users install via:
-  ```bash
-  brew tap akinus/forgejo https://forge.akinus21.com/akinus/homebrew-akinus21-forge.git
-  brew install akinus/forgejo/akclip
-  ```
-
-## Git Push Workflow
-The `gh` CLI is not authenticated in the CI environment, so use SSH directly with the provided key.
+### Sync Check Commands
 
 ```bash
-cd /var/home/gabriel/Projects/akclip
-git add -A
-git commit -m "<description>"
+# Compare local to template
+diff .forgejo/workflows/level1-main.yml /tmp/template-repo/.forgejo/workflows/level1-main.yml
+diff .forgejo/workflows/level2-devops.yml /tmp/template-repo/.forgejo/workflows/level2-devops.yml
+diff .forgejo/workflows/level3-issues.yml /tmp/template-repo/.forgejo/workflows/level3-issues.yml
+```
+
+---
+
+## Git Operations
+
+All git operations use SSH for authentication with the provided key.
+
+### Branch Creation
+
+```bash
+# Create issue branch off devops
+git checkout -b "issue-$ISSUE_NUMBER" "$DEVOPS_BRANCH"
+```
+
+### Commit Format
+
+```
+fix(ai): Issue #N — [brief description] [release-bot-skip]
+```
+
+- `fix(ai):` — Indicates AI-generated fix
+- `Issue #N` — Links to the issue (e.g., `Issue #123`)
+- `[brief description]` — Concise summary of what was fixed
+- `[release-bot-skip]` — Prevents Level 1 from triggering on this commit
+
+### Push via SSH
+
+```bash
 GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" \
-git push origin main
+git push origin "issue-$ISSUE_NUMBER"
 ```
 
-**Always push** after verifying changes; the CI will automatically run the build and webhook steps.
+### Git Identity
 
-## Secrets & Configuration Management
-- **SSH key** for Git operations: `/home/akinus/.ssh/github`
-- **Project‑specific secrets** (e.g., API tokens for the webhook) are stored on the runner host at `/home/akinus/docker/devops-stack/.secrets`. The repository contains a symlink `.secrets` pointing to that location. Do **not** commit real secrets; rely on the symlink.
+Use the environment variables for committer identity:
+- `BOT_NAME` (default: `devops-bot`)
+- `BOT_EMAIL` (default: `devops-bot@akinus21.com`)
 
-## Documentation Updates
-Whenever you add features, change CLI flags, or modify platform behavior:
+```bash
+git config user.name "$BOT_NAME"
+git config user.email "$BOT_EMAIL"
+```
 
-1. **Update `README.md`** with:
-   - New command‑line options.
-   - Example usage for each OS.
-   - Installation instructions (Cargo, Homebrew, Docker).
-2. **Add or adjust** any relevant comments in `src/clipboard/*.rs` to keep the code self‑documenting.
-3. **Run `cargo doc --open`** locally to verify generated docs (optional).
+### Environment Variables for Git
 
-## Conventions & Best Practices
-- **Error handling:** Return `Result<(), String>` from clipboard functions; propagate errors to the CLI with clear messages.
-- **Logging:** Use `eprintln!` for user‑visible errors; avoid noisy debug prints in release builds.
-- **Testing:** Add unit tests under `src/clipboard/tests.rs` using `#[cfg(test)]`. CI runs `cargo test --release`.
-- **Formatting:** Run `cargo fmt` before committing.
-- **Linting:** Enforce `cargo clippy` warnings as errors in CI (`cargo clippy -- -D warnings`).
+| Variable | Purpose |
+|----------|---------|
+| `GITHUB_TOKEN` | API token for GitHub API calls (PR creation, comments, etc.) |
+| `GITHUB_SERVER_URL` | Forgejo/Gitea instance URL |
+| `GITHUB_REPOSITORY` | `owner/repo` identifier |
+| `DEVOPS_BRANCH` | Staging branch name (default: `devops`) |
+| `ISSUE_BRANCH_PREFIX` | Prefix for issue branches (default: `issue-`) |
+| `BOT_NAME` | Git committer name |
+| `BOT_EMAIL` | Git committer email |
+| `SKIP_MARKER` | Commit message marker (default: `[release-bot-skip]`) |
+| `SOURCE_REPO` | URL of the template repository for sync checks |
 
+---
 
-## External Tap Sync
+## Concurrency & Idempotency
 
-The `formula-update` job automatically updates `Formula/<bin>.rb`
-in the external Homebrew tap repo (`vars.BREW_TAP_REPO`). It uses
-the `TAP_TOKEN` secret (a personal API token with write access to
-the tap repo) to push directly to the tap repo's main branch.
+### Strictly Sequential Processing
+- Issues are processed one at a time per repository (workflow concurrency group enforces this)
+- If two issues touch overlapping files, they queue; the second waits for the first to complete
+- You do not need to handle parallel issue processing
 
-**Why a separate token?** Forgejo Actions attributes all CI pushes
-to the `forgejo-actions` pseudo-user, which can't push cross-repo
-without explicit collaborator permission on the target repo.
-Using a personal token (which has the user's push rights) avoids
-this restriction.
+### External Pushes During Processing
+- At the start of processing, always `git pull` to get the latest remote state
+- If a human pushes to your issue branch while you are working:
+  1. Attempt to merge or rebase on top of the new commits
+  2. If the merge is clean, continue with your work
+  3. If there are conflicts you cannot resolve, post a comment on the issue explaining the situation and stop; a human will need to resolve
 
-**Token strategy across the pipeline:**
-- **In-repo writes** (release API, asset upload, PR creation, branch
-  deletion, label toggling, comment posting, branch pushes) use
-  `${{ github.token }}` — the `forgejo-actions` auto-user. Requires
-  `forgejo-actions` to be enabled on the runner. No extra secret needed.
-- **Cross-repo writes** (the external homebrew tap) use
-  `secrets.TAP_TOKEN` — a maintainer's PAT scoped to the tap repo.
+### Fresh Clone
+- You always work on a fresh checkout at the start
+- You see the latest remote state when you begin
+- Do NOT rely on inherited context from previous runs — start fresh each time
 
-To configure:
-1. Create an API token in your Forgejo user settings with
-   `write:repository` scope (Settings → Applications → Generate Token).
-2. Add it as a repository secret named `TAP_TOKEN` (Settings →
-   Actions → Secrets).
-3. Set the repo variable `BREW_TAP_REPO` to `owner/tap-repo-name`.
-4. Set `BREW_TAP_BRANCH` (default: `main`) and `BREW_TAP_ENABLED=true`.
+### Idempotency
+- If the same issue is processed twice (e.g., re-labeled), your actions should be idempotent
+- Creating a PR that already exists is safe — check for existing PR first and skip if one is open
+- Closing an already-closed issue is safe
 
-The tap host is derived from `github.server_url` so the workflow
-works on any Forgejo/Gitea host (not just `forge.akinus21.com`).
+---
 
-*End of AGENTS.md*
+## Build Commands (language-aware)
 
-(trigger level1 test with TAP_TOKEN)
+Detect the language from project files and run the appropriate build/test commands.
+
+### Language Detection
+
+| Language | Detection File | Binary Name Source |
+|----------|---------------|-------------------|
+| Rust | `Cargo.toml` | `package.name` in `Cargo.toml` |
+| Go | `go.mod` | `go.mod` module name |
+| Node | `package.json` | `name` in `package.json` |
+| Python | `pyproject.toml` or `setup.py` | `name` in `pyproject.toml` |
+
+### Build Commands by Language
+
+**Rust:**
+```bash
+cargo build --release --features fuse
+cargo test --release
+```
+
+**Go:**
+```bash
+go build -o "$BINARY_NAME" .
+go test ./...
+```
+
+**Node:**
+```bash
+npm ci
+npm run build
+npm test
+```
+
+**Python:**
+```bash
+pip install -e .
+python -m pytest
+```
+
+### Binary Name Override
+
+Use `SOURCE_BIN_NAME` environment variable if set, otherwise use auto-detected name.
+
+### No-Build Scenario
+
+If no build system is detected, log `build: No build configured for this language` and skip the build step. Document this in your commit message.
+
+---
+
+## Iteration Loop
+
+If the build or tests fail, follow this iteration loop to diagnose and fix the issue.
+
+### Loop Structure (Maximum 3 Attempts)
+
+```
+Attempt 1 → Build/Test → FAIL → Read error → Identify root cause → Fix code → Rebuild/Test
+Attempt 2 → Build/Test → FAIL → Read error → Identify root cause → Fix code → Rebuild/Test
+Attempt 3 → Build/Test → FAIL → Post explanation comment → Stop
+```
+
+### Iteration Steps
+
+1. **Read the error output** — Identify what failed (compilation error, test failure, etc.)
+2. **Identify root cause** — Determine the actual problem, not just the symptom
+3. **Fix the code** — Make targeted changes to address the root cause
+4. **Rebuild** — Run the build command again
+5. **Retest** — Run the test command again
+6. **Repeat or exit** — If still failing and attempts remain, go to step 1; otherwise proceed to post-fix actions
+
+### Success Criteria
+
+- Build passes (no compilation errors)
+- All tests pass (existing + new)
+- No new errors introduced
+
+### Failure Handling
+
+After 3 failed attempts:
+1. Post a comment on the issue explaining:
+   - What the issue appears to be
+   - What was attempted
+   - Why it could not be fixed automatically
+2. Commit what you have (even if not fully working) with `[release-bot-skip]`
+3. Open a PR for human review
+4. Request human assistance in the PR description
+
+---
+
+## Error Handling & Recovery
+
+### Timeout Policy
+- The opencode run is bounded by the workflow runner timeout (typically 30 minutes)
+- If opencode exceeds the timeout, treat it as a failure and post a comment on the issue explaining that processing exceeded the time limit
+
+### Failure Definition
+opencode run is considered failed when:
+- Exit code is non-zero
+- Expected output files are missing (e.g., no commit when one was expected)
+- opencode explicitly reports it cannot proceed
+
+### Partial State Cleanup
+If opencode fails mid-orchestration:
+- If you made commits to the issue branch before failing, those commits remain; do NOT force-push to erase them
+- If you created files but haven't committed, leave them as-is for human review
+- Post a comment on the issue describing what was attempted and what state the branch is in
+- Do NOT push partial state to devops
+
+### Retry Semantics
+- The 3-attempt iteration loop applies ONLY to BUILD/TEST failures
+- If opencode itself crashes or times out, do NOT retry automatically
+- Post a comment explaining the failure and request human assistance
+- Open a PR with whatever state exists (even if incomplete) for human review
+
+---
+
+## Post-Fix Actions
+
+After successfully building and testing your fix, complete these actions:
+
+### 1. Final Workflow Sync Check
+
+Ensure `.forgejo/workflows/` is synchronized before pushing. If sync reveals updates needed, apply them first.
+
+### 2. Push to Devops
+
+```bash
+git add -A
+git commit -m "fix(ai): Issue #$ISSUE_NUMBER — $DESCRIPTION [release-bot-skip]"
+GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" \
+git push origin "issue-$ISSUE_NUMBER"
+```
+
+### 3. Create Pull Request
+
+Create a PR from `issue-$ISSUE_NUMBER` → `devops` (or `$DEVOPS_BRANCH`):
+
+```bash
+# Using GitHub CLI (if authenticated)
+gh pr create --base "$DEVOPS_BRANCH" --head "issue-$ISSUE_NUMBER" \
+  --title "fix(ai): Issue #$ISSUE_NUMBER — $DESCRIPTION" \
+  --body "Fixes #$ISSUE_NUMBER"
+```
+
+Or using the API:
+```bash
+curl -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+  -H "Authorization: token $GITHUB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"fix(ai): Issue #'"$ISSUE_NUMBER"' — '"$DESCRIPTION"'","head":"issue-'"$ISSUE_NUMBER"'","base":"'"$DEVOPS_BRANCH"'","body":"Fixes #'"$ISSUE_NUMBER"'"}'
+```
+
+### 4. Comment on Issue
+
+Post a comment acknowledging the fix:
+```
+## AI Fix Implemented
+
+I've implemented a fix for this issue on branch `issue-$ISSUE_NUMBER`.
+
+**Verification:**
+- ✅ Build passes
+- ✅ Tests pass
+- ✅ Workflows synchronized
+
+**Validation:**
+- ✅ Fix addresses the reported issue
+- ✅ Aligns with project intent in INTENT.md
+
+**Next Steps:**
+- PR opened: `issue-$ISSUE_NUMBER` → `$DEVOPS_BRANCH`
+- Once merged, the fix will propagate to `$MAIN_BRANCH`
+```
+
+### 5. Close Issue with Reference
+
+Close the issue with a comment referencing the PR:
+
+```
+Fixed by PR #PR_NUMBER: `issue-$ISSUE_NUMBER` → `$DEVOPS_BRANCH`
+```
+
+---
+
+## What NOT to Edit
+
+The following files must NOT be modified by the Level 3 agent:
+
+| File/Directory | Reason |
+|----------------|--------|
+| `AGENTS.md` | This file — orchestration specification only |
+| `.forgejo/workflows/level0-sync.yml` | Template-only file; synced from `devops-pipeline` canonical source, NOT from consumer repos |
+| `.forgejo/workflows/level1-main.yml` | Managed by release pipeline; do NOT edit |
+| `.forgejo/workflows/level2-devops.yml` | Managed by release pipeline; do NOT edit |
+| `version` files (e.g., `version`, `VERSION`, `package.json` version) | Managed exclusively by Level 1 release job |
+| `CHANGELOG.md` | Managed by release process |
+| `*.lock` files | Dependency lockfiles; managed by language tooling |
+
+### Edit Boundaries
+
+- **level1-main.yml, level2-devops.yml**: Do NOT edit. These are managed by the release pipeline and synced from the template. Repo-specific customizations belong in AGENTS.md or separate workflow files.
+- **level3-issues.yml**: You MAY sync from template (Outcome 1) or propose improvements to template (Outcome 2). You MUST NOT edit for repo-specific customizations — log them instead (Outcome 3).
+- **level0-sync.yml**: NEVER edit. This is the template sync mechanism and is managed exclusively by the devops-pipeline canonical source.
+- **Source code, tests, configuration files**: You MAY edit these freely to implement fixes.
+- **INTENT.md**: You SHOULD create or update this as needed per the INTENT.md Protocol.
+- **AGENTS.md**: You MAY NOT edit this file. It is the orchestration specification.
+
+---
+
+*End of Level 3 Orchestration Specification*
