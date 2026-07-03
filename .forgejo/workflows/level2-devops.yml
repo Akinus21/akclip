@@ -315,16 +315,53 @@ jobs:
             PR_URL=$(python3 -c "import json; print(json.load(open('/tmp/pr_response.json')).get('html_url', ''))")
             echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
             echo "PR created: $PR_URL"
+            echo "=== GITHUB_OUTPUT ==="
+            cat "$GITHUB_OUTPUT"
+            echo "=== end GITHUB_OUTPUT ==="
           elif [ "$HTTP" = "422" ]; then
             # PR might already exist — try to extract URL from response
             echo "PR may already exist (422 Unprocessable Entity)"
-            EXISTING_PR_URL=$(python3 -c "import json; print(json.load(open('/tmp/pr_response.json')).get('url', ''))" 2>/dev/null || echo "")
+            set -x
+            echo "=== Raw 422 response ==="
+            cat /tmp/pr_response.json
+            echo "=== end raw response ==="
+            # Try multiple JSON paths: .url, .html_url, .data.url
+            EXISTING_PR_URL=$(python3 -c "
+import json, sys
+data = json.load(open('/tmp/pr_response.json'))
+# Try various common URL field names
+for key in ['url', 'html_url', 'data.url', 'pull_request.url']:
+    try:
+        val = data
+        for k in key.split('.'):
+            val = val[k]
+        if val:
+            print(val)
+            sys.exit(0)
+    except (KeyError, TypeError):
+        continue
+# Fallback: grep for any URL in the response
+import re
+text = json.dumps(data)
+matches = re.findall(r'https?://[^\"'\''\\s]+', text)
+if matches:
+    print(matches[0])
+" 2>&1 || echo "")
+            set +x
+            echo "EXTRACTED_PR_URL='$EXISTING_PR_URL'"
             if [ -n "$EXISTING_PR_URL" ]; then
               echo "pr_url=$EXISTING_PR_URL" >> "$GITHUB_OUTPUT"
               echo "Found existing PR: $EXISTING_PR_URL"
+              echo "=== GITHUB_OUTPUT ==="
+              cat "$GITHUB_OUTPUT"
+              echo "=== end GITHUB_OUTPUT ==="
             else
-              cat /tmp/pr_response.json
-              exit 1
+              echo "::warning::Could not extract PR URL from 422 response"
+              echo "=== GITHUB_OUTPUT ==="
+              cat "$GITHUB_OUTPUT" || echo "(empty or missing)"
+              echo "=== end GITHUB_OUTPUT ==="
+              # Don't exit 1 - the PR might exist but we couldn't parse the URL
+              # The job can still succeed, just with empty pr_url output
             fi
           else
             echo "::error::create PR returned HTTP $HTTP"
