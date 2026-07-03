@@ -1,37 +1,66 @@
-name: Level 1 — Main
-run-name: "▲ ${{ github.event.head_commit.message }}"
+# =============================================================================
+# Level Pipeline — Unified Forgejo CI/CD
+# =============================================================================
+#
+# Consolidated single-pipeline workflow combining the former level1-main,
+# level2-devops, and level3-issues workflows into one coherent pipeline.
+#
+# Trigger: push to main/devops/issue-* OR issues with bug/enhancement label
+#
+# Job chain (all run in the same container session on the runner):
+#   detect (once)
+#     └─ build (build+test, AI-fix loop on failure)
+#           ├─ issue-fix  (if triggered by issue with bug/enhancement)
+#           ├─ release    (if push to main, build succeeded, language != other)
+#           │    ├─ bottles         (if rust|go: cross-compile x86_64+arm64)
+#           │    └─ formula-update  (if BREW_TAP_ENABLED && main)
+#           ├─ create-pr  (if push to devops, build succeeded)
+#           └─ tidy       (if main || devops: cleanup orphaned branches + stale labels)
+#
+# Architecture note:
+#   All jobs share the same `runs-on` and `container` declaration at the job
+#   level, so they execute in one container session on the runner. The detect
+#   job runs ONCE and feeds all downstream jobs. The AI-fix loop runs ONCE in
+#   the build job.
+#
+# Rules:
+#   - Do NOT use `actions/setup-*` actions; install languages directly via
+#     rustup / go tarball / npm / pip in the container (container is pre-built).
+#   - opencode must be on PATH (pre-installed in the runner image).
+#   - All git operations use SSH with the key at /home/akinus/.ssh/github.
+#   - The issue-fix job commits ONLY to issue-N branches and PRs to devops.
+#   - Build/test commands are language-aware (rust/go/node/python).
+# =============================================================================
+
+name: Level Pipeline
+
 on:
   push:
-    branches: [main]  # edit if your default branch is named differently
+    branches:
+      - main
+      - devops
+      - "issue-*"
+  issues:
+    types: [opened, labeled]
 
-# Workflow-level env. All values default if their corresponding
-# repo variable is unset; users configure via Forgejo repo
-# variables (Settings → Actions → Variables).
+# ---------------------------------------------------------------------------
+# Workflow-level env. All values default if their corresponding repo
+# variable is unset; users configure via Forgejo repo variables
+# (Settings → Actions → Variables).
 #
-#   vars.BOT_NAME           - Git identity for bot commits
-#   vars.BOT_EMAIL          - Git email for bot commits
-#   vars.MAIN_BRANCH        - Branch treated as 'main' (default: main).
-#                             NOTE: only used inside job steps; the
-#                             on.push.branches filter above is a
-#                             literal 'main' that the install script
-#                             rewrites to your value at install time.
-#   vars.DEVOPS_BRANCH      - Same constraint as MAIN_BRANCH.
-#   vars.ISSUE_BRANCH_PREFIX - Same constraint.
-#   vars.BREW_TAP_ENABLED   - 'true' to enable formula + bottle
-#                             updates (default: false)
-#   vars.BREW_TAP_REPO      - owner/name of the homebrew tap
-#                             (e.g. akinus/homebrew-akinus21-forge)
-#   vars.BREW_TAP_BRANCH    - Tap branch (default: main)
-#   vars.SOURCE_BIN_NAME    - Override the auto-detected binary name
-#   vars.OPENCODE_MODEL     - Optional model override for `opencode run --model`.
-#                            If unset, opencode uses its configured default.
-#
-# The AI integration uses the local `opencode` CLI. opencode has full
-# file-tool access: it reads the codebase itself, decides what to
-# change, and edits files directly. The workflow then commits the
-# diff. This is the single source of truth for the auto-fix path
-# on this branch.
-#
+#   vars.BOT_NAME            - Git identity for bot commits
+#   vars.BOT_EMAIL           - Git email for bot commits
+#   vars.MAIN_BRANCH         - Branch treated as 'main' (default: main)
+#   vars.DEVOPS_BRANCH       - Branch treated as 'devops' (default: devops)
+#   vars.ISSUE_BRANCH_PREFIX - Prefix for issue branches (default: issue-)
+#   vars.BREW_TAP_ENABLED    - 'true' to enable formula + bottle updates
+#   vars.BREW_TAP_REPO       - owner/name of the homebrew tap
+#   vars.BREW_TAP_BRANCH     - Tap branch (default: main)
+#   vars.SOURCE_BIN_NAME     - Override the auto-detected binary name
+#   vars.OPENCODE_MODEL      - Optional model override for `opencode run --model`
+#   vars.RUNNER_LABEL        - Runner label (default: rust-ci)
+#   vars.CONTAINER_IMAGE     - Container image (default: '' = none)
+# ---------------------------------------------------------------------------
 env:
   BOT_NAME:              ${{ vars.BOT_NAME || 'devops-bot' }}
   BOT_EMAIL:             ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
@@ -50,22 +79,21 @@ env:
   CONTAINER_IMAGE:       ${{ vars.CONTAINER_IMAGE || '' }}
 
 concurrency:
-  group: level1-${{ github.ref }}
-  cancel-in-progress: false
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  # ============================================================
-  # Detect: figure out language, binary name, version source.
-  # Every downstream job depends on this so they can dispatch
-  # build/release commands through the same source of truth.
-  # ============================================================
+  # =====================================================================
+  # detect: figure out language, binary name, version + version_file.
+  # Runs once; all downstream jobs depend on this for dispatch logic.
+  # =====================================================================
   detect:
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     outputs:
-      language:    ${{ steps.det.outputs.language }}
-      bin_name:    ${{ steps.det.outputs.bin_name }}
-      version:     ${{ steps.det.outputs.version }}
+      language:     ${{ steps.det.outputs.language }}
+      bin_name:     ${{ steps.det.outputs.bin_name }}
+      version:      ${{ steps.det.outputs.version }}
       version_file: ${{ steps.det.outputs.version_file }}
     steps:
       - uses: actions/checkout@v4
@@ -140,14 +168,16 @@ jobs:
 
           echo "detect: language=$LANG bin=$BIN version=$V version_file=$VF"
 
-  # ============================================================
-  # build-iterate: build + test, AI-fix on failure (3 attempts).
-  # Language-aware: dispatches cargo / go / npm / pytest based on
-  # the detect job's `language` output.
-  # ============================================================
-  build-iterate:
+  # =====================================================================
+  # build: build + test, AI-fix loop on failure (3 iterations).
+  # Language-aware: dispatches cargo / go / npm / pytest based on detect.
+  #
+  # The initial build step uses continue-on-error so the job continues
+  # even if the build fails; the AI-fix loop below re-runs the build
+  # and only fails the job if all 3 iterations fail.
+  # =====================================================================
+  build:
     needs: detect
-    if: contains(github.event.head_commit.message, '[release-bot-skip]') == false
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     steps:
@@ -162,9 +192,16 @@ jobs:
             exit 1
           }
 
-      - name: Setup Rust
+      - name: Install Rust
         if: needs.detect.outputs.language == 'rust'
-        uses: https://github.com/dtolnay/rust-toolchain@stable
+        run: |
+          set -euo pipefail
+          if command -v rustup >/dev/null 2>&1; then
+            rustup default stable
+          else
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
 
       - name: Install FUSE build dependencies (Linux)
         if: needs.detect.outputs.language == 'rust' && runner.os == 'Linux'
@@ -174,30 +211,35 @@ jobs:
           $SUDO apt-get update -q
           $SUDO apt-get install -y --no-install-recommends pkg-config libfuse3-dev libfuse-dev
 
-      - name: Setup Go
+      - name: Install Go
         if: needs.detect.outputs.language == 'go'
-        uses: https://github.com/actions/setup-go@v5
-        with:
-          go-version: stable
+        run: |
+          set -euo pipefail
+          GO_VERSION="1.22.0"
+          curl -sL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz
+          rm -rf /usr/local/go
+          tar -C /usr/local -xzf /tmp/go.tar.gz
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
 
-      - name: Setup Node
+      - name: Install Node
         if: needs.detect.outputs.language == 'node'
-        uses: https://github.com/actions/setup-node@v4
-        with:
-          node-version: '20'
+        run: |
+          set -euo pipefail
+          if command -v npm >/dev/null 2>&1; then exit 0; fi
+          curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+          apt-get install -y nodejs
 
-      - name: Setup Python
+      - name: Install Python + pip
         if: needs.detect.outputs.language == 'python'
-        uses: https://github.com/actions/setup-python@v5
-        with:
-          python-version: '3.11'
+        run: |
+          set -euo pipefail
+          if command -v pip3 >/dev/null 2>&1; then exit 0; fi
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=""; fi
+          $SUDO apt-get update -q
+          $SUDO apt-get install -y --no-install-recommends python3-pip python3-venv
 
       - name: Build + Test (iteration 0)
         id: build
-        # Don't fail the job on this step's exit code - the AI-fix
-        # loop below may successfully fix the build. The job's final
-        # status is determined by whether the AI-fix loop (or the
-        # build, if no fix was needed) produced a green build.
         continue-on-error: true
         run: |
           set -o pipefail
@@ -245,14 +287,14 @@ jobs:
           print()
           print('1. Read the relevant source files. The build log points at the first error - trace it back to the offending code.')
           print('2. Make the minimal fix.')
-          print('3. After editing, run `cargo build --release && cargo test --release` to confirm the fix. Both build AND tests must pass.')
+          print('3. After editing, run the language-appropriate build+test command to confirm the fix.')
           print('4. Do not commit. The workflow commits and pushes the diff after opencode returns.')
           print()
           print('# Rules')
           print()
           print('- Make the minimal change that fixes the build.')
-          print('- Do NOT edit `AGENTS.md`, `.forgejo/workflows/*`, or `Formula/*`.')
-          print('- Do NOT modify `Cargo.toml` version.')
+          print('- Do NOT edit `.forgejo/workflows/*`, or `Formula/*`.')
+          print('- Do NOT modify version files.')
           print()
           print('# Build log (last 12KB)')
           print()
@@ -275,8 +317,9 @@ jobs:
             git config user.email "$BOT_EMAIL"
             git add -A
             if ! git diff --staged --quiet; then
-              git commit -m "fix(ci): AI build-fix iteration $iter"
-              git push
+              git commit -m "fix(ci): AI build-fix iteration $iter [release-bot-skip]"
+              GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" \
+                git push
             else
               echo "opencode produced no changes this iteration."
             fi
@@ -299,41 +342,264 @@ jobs:
           echo "AI-fix gave up after 3 iterations."
           exit 1
 
-  # ============================================================
-  # release: bump version, build artifact, cut Forgejo release,
-  # generate notes via opencode. Skips on [release-bot-skip] commits
-  # to prevent infinite recursion.
-  # ============================================================
-  release:
-    needs: [detect, build-iterate]
+  # =====================================================================
+  # issue-fix: process issues with bug/enhancement label.
+  # Implements the fix on an issue-N branch, opens PR to devops.
+  # =====================================================================
+  issue-fix:
+    needs: detect
     if: |
-      needs.build-iterate.result == 'success' &&
-      contains(github.event.head_commit.message, '[release-bot-skip]') == false &&
-      needs.detect.outputs.language != 'other'
+      github.event_name == 'issues' &&
+      (
+        contains(github.event.issue.labels.*.name, 'bug') ||
+        contains(github.event.issue.labels.*.name, 'enhancement')
+      )
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     outputs:
-      version:    ${{ steps.bump.outputs.version }}
-      asset_url:  ${{ steps.upload.outputs.asset_url }}
-      release_id: ${{ steps.upload.outputs.release_id }}
-      tag:        ${{ steps.upload.outputs.tag }}
-      bin_name:   ${{ needs.detect.outputs.bin_name }}
+      issue_number: ${{ steps.issue_context.outputs.issue_number }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+          token: ${{ github.token }}
 
-      - name: Preflight opencode and github.token
+      - name: Preflight opencode on PATH
         run: |
           command -v opencode >/dev/null 2>&1 || {
             echo "::error::opencode CLI not on PATH; install it on the runner and ensure the directory is on PATH."
             exit 1
           }
-          [ -n "${{ github.token }}" ] || { echo "::error::github.token is empty"; exit 1; }
 
-      - name: Setup Rust
+      - name: Fetch issue comments
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fsS \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -o /tmp/comments.json \
+            2>/dev/null || echo '[]' > /tmp/comments.json
+
+      - name: Build issue context
+        id: issue_context
+        env:
+          ISSUE_TITLE:  ${{ github.event.issue.title }}
+          ISSUE_BODY:   ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_LABELS: ${{ join(github.event.issue.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          echo "issue_number=$ISSUE_NUMBER" >> "$GITHUB_OUTPUT"
+          python3 - > /tmp/issue_context.json <<'PYEOF'
+          import os, json
+
+          title  = os.environ.get('ISSUE_TITLE', '')
+          body   = os.environ.get('ISSUE_BODY', '')
+          number = os.environ.get('ISSUE_NUMBER', '0')
+          labels = os.environ.get('ISSUE_LABELS', '')
+
+          try:
+              comments = json.load(open('/tmp/comments.json'))
+              comments_md = '\n'.join(
+                  f'--- comment by {c.get("user",{}).get("login","unknown")} ---\n{c.get("body","")}'
+                  for c in comments if c.get('body')
+              ) or '(no comments)'
+          except Exception:
+              comments_md = '(no comments)'
+
+          ctx = {
+              "title": title,
+              "body": body,
+              "number": number,
+              "labels": labels,
+              "comments": comments_md
+          }
+          print(json.dumps(ctx, ensure_ascii=False))
+          PYEOF
+
+      - name: Build issue fix prompt
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          python3 - > /tmp/build_prompt.py <<'PYEOF'
+          import os, json, sys
+
+          with open('/tmp/issue_context.json') as f:
+              ctx = json.load(f)
+
+          devops_br = os.environ.get('DEVOPS_BRANCH', 'devops')
+          bot_name = os.environ.get('BOT_NAME', 'devops-bot')
+          bot_email = os.environ.get('BOT_EMAIL', 'devops-bot@akinus21.com')
+          gh_server = os.environ.get('GITHUB_SERVER_URL', '')
+          gh_repo = os.environ.get('GITHUB_REPOSITORY', '')
+          issue_num = ctx['number']
+          labels = ctx['labels']
+          title = ctx['title']
+          body = ctx['body'] or '(empty)'
+          comments = ctx['comments']
+
+          # Escape any lines starting with YAML-special chars in body/comments
+          def yaml_safe(text):
+              lines = text.split('\n')
+              safe = []
+              for line in lines:
+                  # Prefix with space if line starts with # (YAML comment char)
+                  if line.lstrip().startswith('#'):
+                      safe.append(' ' + line)
+                  else:
+                      safe.append(line)
+              return '\n'.join(safe)
+
+          body = yaml_safe(body)
+          comments = yaml_safe(comments)
+
+          lines = [
+              "# Issue Fix Task",
+              "",
+              f"**Issue #{issue_num}**",
+              f"**Title:** {title}",
+              f"**Labels:** {labels}",
+              "",
+              "**Body:**",
+              body,
+              "",
+              "**Comments:**",
+              comments,
+              "",
+              "---",
+              "",
+              "## Your Task",
+              "",
+              "Implement a fix for this issue.",
+              "",
+              "### Workflow to Execute",
+              "",
+              "1. **Create issue branch** off main/devops:",
+              f"   git fetch origin {devops_br}",
+              f"   git checkout -b issue-{issue_num} origin/{devops_br}",
+              "",
+              "2. **Implement the fix** — read source files, make the minimal fix",
+              "",
+              "3. **Verify** — run build+test:",
+              "   - rust: cargo build --release && cargo test --release",
+              "   - go: go build ./... && go test ./...",
+              "   - node: npm ci && npm test",
+              "   - python: pip install -e . -q && python -m pytest",
+              "",
+              "4. **Commit** with [release-bot-skip] marker:",
+              f"   git config user.name \"{bot_name}\"",
+              f"   git config user.email \"{bot_email}\"",
+              "   git add -A",
+              f"   git commit -m \"fix(ai): Issue #{issue_num} — [brief] [release-bot-skip]\"",
+              "   GIT_SSH_COMMAND=\"ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no\" git push",
+              "",
+              "5. **Open PR to devops:**",
+              f"   curl -X POST \"{gh_server}/api/v1/repos/{gh_repo}/pulls\" \\\\",
+              f"     -H \"Authorization: token $GITHUB_TOKEN\" \\\\",
+              "     -H \"Content-Type: application/json\" \\\\",
+              f"     -d '{\"title\":\"fix(ai): Issue #{issue_num} — [brief]\",\"head\":\"issue-{issue_num}\",\"base\":\"{devops_br}\",\"body\":\"Fixes #{issue_num}\"}'",
+              "",
+              "6. **Comment on issue** with fix confirmation",
+              "",
+              "### Rules",
+              "- Commit ONLY to issue-N branches; never directly to main or devops",
+              "- Use [release-bot-skip] in every commit message",
+              "- Do NOT edit `.forgejo/workflows/*` or `Formula/*`",
+              "- After all steps, write /tmp/triage.json with {\"action\":\"done\"}",
+              "",
+              "### Skip Conditions",
+              "If you cannot fix for any reason, write /tmp/triage.json:",
+              "{\"action\":\"skip\",\"reason\":\"<why>\"}",
+              "Then post a descriptive comment to the issue.",
+          ]
+
+          with open('/tmp/issue_fix_prompt.md', 'w') as f:
+              f.write('\n'.join(lines))
+          print("Prompt written to /tmp/issue_fix_prompt.md", file=sys.stderr)
+          PYEOF
+          python3 /tmp/build_prompt.py
+
+          MODEL_ARG=""
+          if [ -n "$OPENCODE_MODEL" ]; then
+            MODEL_ARG="--model $OPENCODE_MODEL"
+          fi
+          opencode run "$(cat /tmp/issue_fix_prompt.md)" \
+            --format default \
+            --pure \
+            --dangerously-skip-permissions \
+            $MODEL_ARG || true
+
+      - name: Post skip comment if triage.json indicates skip
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f /tmp/triage.json ]; then
+            echo "No triage.json found — opencode did not request skip"
+            exit 0
+          fi
+          ACTION=$(python3 -c "import json; print(json.load(open('/tmp/triage.json')).get('action',''))" 2>/dev/null || echo "")
+          if [ "$ACTION" != "skip" ]; then
+            echo "Action is '$ACTION' — not skipping"
+            exit 0
+          fi
+          REASON=$(python3 -c "import json; print(json.load(open('/tmp/triage.json')).get('reason',''))" 2>/dev/null || echo "Unknown reason")
+          echo "Posting skip comment for action=skip"
+          curl -fsS \
+            -X POST \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"body\": \"## Auto-triage: Skipping Issue\n\n$REASON\n\n*This is an automated skip comment.*\"}"
+
+  # =====================================================================
+  # release: bump version, build artifact, cut Forgejo release,
+  # generate notes via opencode. Skips on [release-bot-skip] commits.
+  # =====================================================================
+  release:
+    needs: [detect, build]
+    if: |
+      needs.build.result == 'success' &&
+      github.ref == 'refs/heads/main' &&
+      contains(github.event.head_commit.message, '[release-bot-skip]') == false &&
+      needs.detect.outputs.language != 'other'
+    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
+    container: ${{ vars.CONTAINER_IMAGE || '' }}
+    outputs:
+      version:     ${{ steps.bump.outputs.version }}
+      asset_url:   ${{ steps.upload.outputs.asset_url }}
+      release_id:  ${{ steps.upload.outputs.release_id }}
+      tag:         ${{ steps.upload.outputs.tag }}
+      bin_name:    ${{ needs.detect.outputs.bin_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Preflight opencode
+        run: |
+          command -v opencode >/dev/null 2>&1 || {
+            echo "::error::opencode CLI not on PATH; install it on the runner and ensure the directory is on PATH."
+            exit 1
+          }
+
+      - name: Install Rust
         if: needs.detect.outputs.language == 'rust'
-        uses: https://github.com/dtolnay/rust-toolchain@stable
+        run: |
+          set -euo pipefail
+          if command -v rustup >/dev/null 2>&1; then
+            rustup default stable
+          else
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
 
       - name: Install FUSE build dependencies (Linux)
         if: needs.detect.outputs.language == 'rust' && runner.os == 'Linux'
@@ -343,23 +609,32 @@ jobs:
           $SUDO apt-get update -q
           $SUDO apt-get install -y --no-install-recommends pkg-config libfuse3-dev libfuse-dev
 
-      - name: Setup Go
+      - name: Install Go
         if: needs.detect.outputs.language == 'go'
-        uses: https://github.com/actions/setup-go@v5
-        with:
-          go-version: stable
+        run: |
+          set -euo pipefail
+          GO_VERSION="1.22.0"
+          curl -sL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz
+          rm -rf /usr/local/go
+          tar -C /usr/local -xzf /tmp/go.tar.gz
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
 
-      - name: Setup Node
+      - name: Install Node
         if: needs.detect.outputs.language == 'node'
-        uses: https://github.com/actions/setup-node@v4
-        with:
-          node-version: '20'
+        run: |
+          set -euo pipefail
+          if command -v npm >/dev/null 2>&1; then exit 0; fi
+          curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+          apt-get install -y nodejs
 
-      - name: Setup Python
+      - name: Install Python + pip
         if: needs.detect.outputs.language == 'python'
-        uses: https://github.com/actions/setup-python@v5
-        with:
-          python-version: '3.11'
+        run: |
+          set -euo pipefail
+          if command -v pip3 >/dev/null 2>&1; then exit 0; fi
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=""; fi
+          $SUDO apt-get update -q
+          $SUDO apt-get install -y --no-install-recommends python3-pip python3-venv
 
       - name: Bump version
         id: bump
@@ -374,7 +649,6 @@ jobs:
             exit 0
           fi
           IFS=. read -r MA MI PA <<< "$CUR"
-          # Handle missing PA (e.g. "1.0" -> 1, 0, 0)
           PA="${PA:-0}"
           NEW="$MA.$MI.$((PA+1))"
           case "$LANG" in
@@ -400,19 +674,17 @@ jobs:
       - name: Commit the bump
         id: commit_bump
         run: |
-          set -uo pipefail  # NOT -e; we capture errors and retry
+          set -uo pipefail
           git config user.name  "$BOT_NAME"
           git config user.email "$BOT_EMAIL"
 
-          # Capture the HEAD SHA before any operations so we have a fallback
           ORIG_SHA=$(git rev-parse HEAD)
           ORIG_SHORT=$(git rev-parse --short HEAD)
 
           git add -A
 
-          # Check if there are actual changes to commit
           if git diff --staged --quiet; then
-            echo "No version changes to commit (version file may not exist for this language)"
+            echo "No version changes to commit"
             echo "new_sha=$ORIG_SHORT" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -420,35 +692,29 @@ jobs:
           COMMIT_MSG="chore: bump version to ${{ steps.bump.outputs.version }} [release-bot-skip]"
           PUSHED=false
 
-          # First attempt: direct push
           if git commit -m "$COMMIT_MSG"; then
-            if git push; then
+            if GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" \
+               git push; then
               PUSHED=true
             fi
           fi
 
-          # If push failed, try to recover
           if [ "$PUSHED" = "false" ]; then
             echo "Push rejected; attempting recovery..."
-
-            # Fetch latest main and rebase
-            git fetch origin main 2>/dev/null || true
-            git fetch origin ${{ vars.MAIN_BRANCH || 'main' }} 2>/dev/null || true
-
-            # Try to rebase onto the remote branch
-            if git rebase origin/${{ vars.MAIN_BRANCH || 'main' }} 2>/dev/null; then
-              if git push; then
+            git fetch origin $MAIN_BRANCH 2>/dev/null || true
+            if git rebase "origin/$MAIN_BRANCH" 2>/dev/null; then
+              if GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" git push; then
                 echo "Recovery successful after rebase"
                 PUSHED=true
               fi
             fi
-
-            # If rebase-based recovery failed, try a merge-based approach
             if [ "$PUSHED" = "false" ]; then
               echo "Rebase recovery failed; trying merge-based recovery..."
-              git reset --soft "origin/${{ vars.MAIN_BRANCH || 'main' }}" 2>/dev/null || true
+              git reset --soft "origin/$MAIN_BRANCH" 2>/dev/null || true
               git add -A
-              if git commit -m "$COMMIT_MSG" && git push --force-with-lease; then
+              if git commit -m "$COMMIT_MSG" && \
+                 GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" \
+                 git push --force-with-lease; then
                 echo "Merge-based recovery successful"
                 PUSHED=true
               fi
@@ -521,11 +787,6 @@ jobs:
       - name: Create Forgejo release + upload artifact
         id: upload
         env:
-          # Use the forgejo-actions auto-token for the in-repo release
-          # API. TAP_TOKEN is the maintainer's cross-repo token
-          # intended for the homebrew tap and may lack write
-          # permission on this repo (which produced HTTP 403 with
-          # 'user should have a permission to write to a repo').
           FORGEJO_TOKEN: ${{ github.token }}
           VERSION:      ${{ steps.bump.outputs.version }}
           BIN_NAME:     ${{ needs.detect.outputs.bin_name }}
@@ -537,11 +798,10 @@ jobs:
 
           if [ -z "${FORGEJO_TOKEN:-}" ]; then
             echo "::error::FORGEJO_TOKEN (github.token) is empty; cannot create release"
-            echo "::error::ensure forgejo-actions auto-token is enabled on the runner"
             exit 1
           fi
 
-          # Locate the artifact per language.
+          # Locate artifact per language.
           case "$LANGUAGE" in
             rust)
               ASSET="target/release/$BIN"
@@ -562,19 +822,13 @@ jobs:
               ;;
           esac
 
-          # Build payload with python so the JSON encoding is always
-          # valid even if release_notes contains quotes, newlines, or
-          # unicode. The previous heredoc-with-$(python) trick lost the
-          # python exit code (cat always succeeded) and produced empty
-          # bodies on transient heredoc issues.
           NOTES=$(cat /tmp/release_notes.txt 2>/dev/null || echo "")
           if [ -z "$NOTES" ]; then
-            echo "::warning::release_notes.txt is missing or empty; using fallback body"
             NOTES="Automated release v$VERSION"
           fi
           export TARGET_SHA NOTES
           TARGET_SHA=$(git rev-parse HEAD)
-          python3 - > /tmp/release_payload.json <<PYEOF
+          python3 - > /tmp/release_payload.json <<'PYEOF'
           import json, os
           print(json.dumps({
               "tag_name": "v$VERSION",
@@ -586,11 +840,7 @@ jobs:
 
           echo "=== release payload ==="
           cat /tmp/release_payload.json
-          echo
 
-          # POST release. We capture the HTTP status + body separately
-          # so we can print a useful error message instead of dying
-          # silently with curl -f's exit-22 on 4xx/5xx.
           HTTP=$(curl -s -o /tmp/release_resp.json -w "%{http_code}" \
             -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: token $FORGEJO_TOKEN" \
@@ -600,7 +850,6 @@ jobs:
           if [ "$HTTP" != "201" ]; then
             echo "::error::release create returned HTTP $HTTP"
             cat /tmp/release_resp.json
-            echo
             exit 1
           fi
 
@@ -610,8 +859,6 @@ jobs:
           ASSET_NAME=$(basename "${ASSET:-binary}")
 
           if [ -n "$RELEASE_ID" ] && [ -n "$ASSET" ] && [ -f "$ASSET" ]; then
-            # Forgejo's release-assets API intermittently returns 500
-            # for fresh releases (commit not yet replicated). Retry with backoff.
             HTTP=000
             for attempt in 1 2 3 4 5; do
               sleep $((attempt * 3))
@@ -624,7 +871,6 @@ jobs:
               echo "asset upload attempt $attempt: HTTP $HTTP"
               if [ "$HTTP" = "201" ]; then break; fi
               cat /tmp/upload_body.json 2>/dev/null
-              echo
             done
             if [ "$HTTP" != "201" ]; then
               echo "::error::source asset upload failed for $ASSET_NAME after 5 attempts"
@@ -635,9 +881,6 @@ jobs:
             echo "skipping asset upload: RELEASE_ID=$RELEASE_ID ASSET=$ASSET exists=$([ -f "${ASSET:-}" ] && echo yes || echo no)"
           fi
 
-          # Brief pause to let Forgejo commit the release row before
-          # downstream jobs (bottles, formula-update) try to attach.
-          # Without this the asset upload returns 500.
           sleep 2
 
           {
@@ -646,14 +889,12 @@ jobs:
             echo "tag=$TAG"
           } >> "$GITHUB_OUTPUT"
 
-  # ============================================================
-  # bottles: build + upload Linux bottles as release assets.
-  # Only produces bottles when the binary is a single executable
-  # (Rust, Go). For node/python, the artifact is multi-file so
-  # there's nothing to bottle.
-  # ============================================================
+  # =====================================================================
+  # bottles: cross-compile for x86_64 and arm64, pack as .tar.gz.
+  # Only produces bottles for rust|go (single executable binaries).
+  # =====================================================================
   bottles:
-    needs: [detect, release, build-iterate]
+    needs: [detect, release]
     if: |
       needs.release.result == 'success' &&
       contains('rust go', needs.detect.outputs.language)
@@ -667,11 +908,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Rust
+      - name: Install Rust toolchain
         if: needs.detect.outputs.language == 'rust'
-        uses: https://github.com/dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-unknown-linux-gnu
+        run: |
+          set -euo pipefail
+          if command -v rustup >/dev/null 2>&1; then
+            rustup default stable
+          else
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
 
       - name: Install FUSE build dependencies (Linux)
         if: needs.detect.outputs.language == 'rust' && runner.os == 'Linux'
@@ -681,20 +927,20 @@ jobs:
           $SUDO apt-get update -q
           $SUDO apt-get install -y --no-install-recommends pkg-config libfuse3-dev libfuse-dev
 
-      - name: Setup Go
+      - name: Install Go
         if: needs.detect.outputs.language == 'go'
-        uses: https://github.com/actions/setup-go@v5
-        with:
-          go-version: stable
+        run: |
+          set -euo pipefail
+          GO_VERSION="1.22.0"
+          curl -sL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz
+          rm -rf /usr/local/go
+          tar -C /usr/local -xzf /tmp/go.tar.gz
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
 
       - name: Install cross toolchain (aarch64)
         if: needs.detect.outputs.language == 'rust'
         run: |
           set -euo pipefail
-          # Drop sudo: the rust-ci job image is expected to run as root
-          # (rust-slim base) and already has apt-get available. If the
-          # image ever runs as a non-root user, this will fail loudly
-          # instead of silently producing broken cross binaries.
           if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=""; fi
           $SUDO apt-get update -q
           $SUDO apt-get install -y --no-install-recommends \
@@ -728,11 +974,6 @@ jobs:
         env:
           BIN_NAME: ${{ needs.detect.outputs.bin_name }}
           VERSION:  ${{ needs.release.outputs.version }}
-          # Cargo's aarch64-unknown-linux-gnu target looks for a
-          # linker named aarch64-unknown-linux-gnu-gcc, but Ubuntu's
-          # gcc-aarch64-linux-gnu package provides aarch64-linux-gnu-gcc.
-          # Point Cargo at the right binary via the target-specific env
-          # var; CC_AR / CC is also useful for some crates' build scripts.
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_CC: aarch64-linux-gnu-gcc
         run: |
@@ -768,19 +1009,14 @@ jobs:
           if [ -f "Formula/$BIN.rb" ]; then
             cp "Formula/$BIN.rb" "$BOT/$BIN/$VERSION/.brew/$BIN.rb"
           fi
-
           cd "$BOT"
           tar czf "/tmp/${BIN}-${VERSION}.x86_64_linux.bottle.1.tar.gz" "$BIN"
           SHA=$(sha256sum "/tmp/${BIN}-${VERSION}.x86_64_linux.bottle.1.tar.gz" | awk '{print $1}')
           echo "x86_64_linux sha256: $SHA"
-
           mkdir -p /tmp/release_assets/x86_64_linux
           cp "/tmp/${BIN}-${VERSION}.x86_64_linux.bottle.1.tar.gz" \
              "/tmp/release_assets/x86_64_linux/${BIN}-${VERSION}.x86_64_linux.bottle.1.tar.gz"
-
-          {
-            echo "sha256=$SHA"
-          } >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Pack arm64 bottle
         id: bottle_arm64
@@ -795,31 +1031,20 @@ jobs:
           if [ -f "Formula/$BIN.rb" ]; then
             cp "Formula/$BIN.rb" "$BOT/$BIN/$VERSION/.brew/$BIN.rb"
           fi
-
           cd "$BOT"
           tar czf "/tmp/${BIN}-${VERSION}.arm64_linux.bottle.1.tar.gz" "$BIN"
           SHA=$(sha256sum "/tmp/${BIN}-${VERSION}.arm64_linux.bottle.1.tar.gz" | awk '{print $1}')
           echo "arm64_linux sha256: $SHA"
-
           mkdir -p /tmp/release_assets/arm64_linux
           cp "/tmp/${BIN}-${VERSION}.arm64_linux.bottle.1.tar.gz" \
              "/tmp/release_assets/arm64_linux/${BIN}-${VERSION}.arm64_linux.bottle.1.tar.gz"
-
-          {
-            echo "sha256=$SHA"
-          } >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Upload bottles
         env:
-          RELEASE_ID: ${{ needs.release.outputs.release_id }}
-          TAG:       ${{ needs.release.outputs.tag }}
-          GITHUB_SERVER_URL: ${{ github.server_url }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          # In-repo release-asset upload: use the forgejo-actions
-          # auto-token. TAP_TOKEN is reserved for the cross-repo tap
-          # sync (see 'Sync formula to external tap repo' below) and
-          # may not have write permission on this repo.
-          FORGEJO_TOKEN:     ${{ github.token }}
+          RELEASE_ID:     ${{ needs.release.outputs.release_id }}
+          TAG:            ${{ needs.release.outputs.tag }}
+          FORGEJO_TOKEN:  ${{ github.token }}
         run: |
           set -euo pipefail
           for ARCH in x86_64_linux arm64_linux; do
@@ -830,9 +1055,6 @@ jobs:
             fi
             BOTTLE_NAME=$(basename "$BOTTLE")
             echo "uploading: $BOTTLE_NAME ($(stat -c%s "$BOTTLE") bytes)"
-            # Forgejo's release-assets API intermittently returns 500
-            # for fresh releases (commit not yet replicated to the read
-            # path used by the asset endpoint). Retry with backoff.
             HTTP=000
             for attempt in 1 2 3 4 5; do
               sleep $((attempt * 3))
@@ -845,7 +1067,6 @@ jobs:
               echo "  attempt $attempt: HTTP $HTTP"
               if [ "$HTTP" = "201" ]; then break; fi
               cat /tmp/upload_body.json 2>/dev/null
-              echo
             done
             if [ "$HTTP" != "201" ]; then
               echo "::error::bottle upload failed for $BOTTLE_NAME after 5 attempts"
@@ -853,11 +1074,10 @@ jobs:
             fi
           done
 
-  # ============================================================
-  # formula-update: render Formula/<bin>.rb with the new bottle
-  # block and push to both this repo and the external tap.
-  # Skipped entirely if BREW_TAP_ENABLED != 'true'.
-  # ============================================================
+  # =====================================================================
+  # formula-update: render Formula/<bin>.rb with bottle shas and push.
+  # Skipped if BREW_TAP_ENABLED != 'true'.
+  # =====================================================================
   formula-update:
     needs: [detect, release, bottles]
     if: |
@@ -873,21 +1093,20 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Sync with remote main before staging anything. The release
-      # job's bump commit may have landed after our checkout, which
-      # would make the formula-update push non-fast-forward.
       - name: Sync with remote main
         run: |
+          set -euo pipefail
           git fetch origin main
           git rebase origin/main
 
       - name: Fetch release asset for sha256
+        id: fetch_asset
         run: |
           set -euo pipefail
           curl -sL "${{ needs.release.outputs.asset_url }}" -o /tmp/release_asset
           echo "release_asset_sha=$(sha256sum /tmp/release_asset | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
-      - name: Render formula (skip if custom formula exists)
+      - name: Render formula
         id: render
         env:
           ASSET_URL:         ${{ needs.release.outputs.asset_url }}
@@ -895,9 +1114,7 @@ jobs:
           BIN_NAME:          ${{ needs.detect.outputs.bin_name }}
           X86_SHA:           ${{ needs.bottles.outputs.x86_64_linux_sha }}
           ARM_SHA:           ${{ needs.bottles.outputs.arm64_linux_sha }}
-          GITHUB_SERVER_URL: ${{ github.server_url }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          SRC_SHA:           ${{ steps.render.outputs.release_asset_sha }}
+          SRC_SHA:           ${{ steps.fetch_asset.outputs.release_asset_sha }}
         run: |
           set -euo pipefail
           REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
@@ -907,7 +1124,6 @@ jobs:
           if [ -f "$FORMULA_FILE" ]; then
             echo "Custom formula found at $FORMULA_FILE — preserving it"
             echo "rendered=false" >> "$GITHUB_OUTPUT"
-            cat "$FORMULA_FILE"
           else
             echo "No existing formula — rendering $FORMULA_FILE"
             mkdir -p Formula
@@ -924,40 +1140,37 @@ jobs:
             ")
 
             cat > "$FORMULA_FILE" << FORMULA
-            class ${CLASS_NAME} < Formula
-              desc "${DESC}"
-              homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-              url "$ASSET_URL"
-              version "$VERSION"
-              sha256 "$SRC_SHA"
-              license "MIT"
+          class ${CLASS_NAME} < Formula
+            desc "${DESC}"
+            homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            url "$ASSET_URL"
+            version "$VERSION"
+            sha256 "$SRC_SHA"
+            license "MIT"
 
-              bottle do
-                rebuild 1
-                root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION"
-                sha256 cellar: :any_skip_relocation, x86_64_linux: "$X86_SHA"
-                sha256 cellar: :any_skip_relocation, arm64_linux:  "$ARM_SHA"
-              end
-
-              def install
-                bin.install "${BIN}"
-              end
-
-              test do
-                assert_match version.to_s, shell_output("#{bin}/${BIN} --version")
-              end
+            bottle do
+              rebuild 1
+              root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+              sha256 cellar: :any_skip_relocation, x86_64_linux: "$X86_SHA"
+              sha256 cellar: :any_skip_relocation, arm64_linux:  "$ARM_SHA"
             end
-            FORMULA
+
+            def install
+              bin.install "${BIN}"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/${BIN} --version")
+            end
+          end
+          FORMULA
             echo "rendered=true" >> "$GITHUB_OUTPUT"
-            cat "$FORMULA_FILE"
           fi
 
       - name: Commit in-repo formula
         if: steps.render.outputs.rendered == 'true'
         env:
           VERSION:    ${{ needs.release.outputs.version }}
-          BOT_NAME:   ${{ vars.BOT_NAME || 'devops-bot' }}
-          BOT_EMAIL:  ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
         run: |
           set -euo pipefail
           REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
@@ -965,25 +1178,22 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git add "Formula/${REPO_NAME}.rb"
           git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]"
-          if ! git push; then
+          if ! GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" \
+             git push; then
             git fetch origin main
             git rebase origin/main
-            git push
+            GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" \
+              git push
           fi
 
       - name: Sync formula to external tap repo
         env:
-          # Use TAP_TOKEN (the maintainer's cross-repo token) instead
-          # of the forgejo-actions pseudo-user's auto-token, which
-          # can't push to external repos.
-          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
-          TAP_REPO: ${{ env.BREW_TAP_REPO }}
-          TAP_BRANCH: ${{ env.BREW_TAP_BRANCH }}
-          VERSION: ${{ needs.release.outputs.version }}
-          GITHUB_SERVER_URL: ${{ github.server_url }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAP_TOKEN:   ${{ secrets.TAP_TOKEN }}
+          TAP_REPO:    ${{ env.BREW_TAP_REPO }}
+          TAP_BRANCH:  ${{ env.BREW_TAP_BRANCH }}
+          VERSION:     ${{ needs.release.outputs.version }}
         run: |
-          set -uo pipefail  # NOT -e; we want to capture errors, not abort
+          set -uo pipefail
           if [ -z "${TAP_REPO:-}" ]; then
             echo "BREW_TAP_REPO not set; skipping tap sync"
             exit 0
@@ -991,7 +1201,6 @@ jobs:
 
           TAP_HOST=$(echo "$GITHUB_SERVER_URL" | sed -E 's|^https?://||; s|/$||; s|:.*$||')
           TAP_URL="https://x-access-token:${TAP_TOKEN}@${TAP_HOST}/${TAP_REPO}.git"
-          echo "tap clone URL host: ${TAP_HOST}"
 
           TAP_DIR="/tmp/tap_work"
           rm -rf "$TAP_DIR"
@@ -1015,43 +1224,132 @@ jobs:
               echo "synced formula to $TAP_REPO"
             else
               echo "::warning::Push to tap rejected (token may lack write access)"
-              echo "::warning::Tap must be synced manually"
             fi
           else
             echo "no tap formula change"
           fi
 
-  # ============================================================
-  # tidy: cleanup orphaned issue branches, toggle stale labels
-  # ============================================================
-  tidy:
-    needs: [release, bottles]
-    # tidy should run on every successful level-1 push, regardless of
-    # whether release/bottles ran (they're skipped for language=other).
-    # Accept either 'success' or 'skipped' from each upstream job.
+  # =====================================================================
+  # create-pr: open PR from devops → main after successful build.
+  # =====================================================================
+  create-pr:
+    needs: [detect, build]
     if: |
-      (needs.release.result == 'success' || needs.release.result == 'skipped') &&
-      (needs.bottles.result == 'success' || needs.bottles.result == 'skipped')
+      needs.build.result == 'success' &&
+      github.ref == 'refs/heads/devops'
+    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
+    container: ${{ vars.CONTAINER_IMAGE || '' }}
+    outputs:
+      pr_url: ${{ steps.pr.outputs.pr_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create PR
+        id: pr
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+          DEVOPS_BRANCH: ${{ vars.DEVOPS_BRANCH || 'devops' }}
+          MAIN_BRANCH:  ${{ vars.MAIN_BRANCH || 'main' }}
+        run: |
+          set -euo pipefail
+
+          # Find the issue number from the commit message if present.
+          COMMIT_MSG=$(git log -1 --format='%s' HEAD)
+          ISSUE_NUM=$(echo "$COMMIT_MSG" | grep -oE '#[0-9]+' | head -1 | tr -d '#' || true)
+          if [ -z "$ISSUE_NUM" ]; then
+            ISSUE_NUM=$(git log --oneline --all --decorate | grep -m1 "merge.*issue-" | grep -oE 'issue-[0-9]+' | grep -oE '[0-9]+' || true || echo "")
+          fi
+
+          PR_TITLE="Merge devops into main"
+          PR_BODY="Automated PR to merge the devops branch into main."
+          [ -n "$ISSUE_NUM" ] && PR_BODY="$PR_BODY"$'\n\n'"Closes #$ISSUE_NUM"
+
+          python3 - > /tmp/pr_payload.json <<'PYEOF'
+          import json, sys
+          devops_branch = "$DEVOPS_BRANCH".strip()
+          main_branch = "$MAIN_BRANCH".strip()
+          data = {
+              "title": "$PR_TITLE",
+              "head": devops_branch,
+              "base": main_branch,
+              "body": """$PR_BODY"""
+          }
+          print(json.dumps(data, ensure_ascii=False))
+          PYEOF
+
+          echo "=== PR payload ==="
+          cat /tmp/pr_payload.json
+
+          HTTP=$(curl -s -o /tmp/pr_response.json -w "%{http_code}" \
+            -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary @/tmp/pr_payload.json)
+
+          echo "create PR HTTP $HTTP"
+          if [ "$HTTP" = "201" ]; then
+            PR_URL=$(python3 -c "import json; print(json.load(open('/tmp/pr_response.json')).get('html_url', ''))")
+            echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
+            echo "PR created: $PR_URL"
+          elif [ "$HTTP" = "422" ]; then
+            # PR may already exist — try to extract URL from response.
+            echo "PR may already exist (422 Unprocessable Entity)"
+            EXISTING_PR_URL=$(python3 -c "
+          import json, re
+          try:
+              data = json.load(open('/tmp/pr_response.json'))
+              for k in ['url', 'html_url', 'pull_request.url']:
+                  val = data
+                  for part in k.split('.'):
+                      val = val.get(part, {})
+                  if val:
+                      print(val)
+                      break
+              else:
+                  matches = re.findall(r'https?://[^\"'\''\\\s]+', json.dumps(data))
+                  if matches:
+                      print(matches[0])
+          except Exception:
+              pass
+            " 2>/dev/null || echo "")
+            if [ -n "$EXISTING_PR_URL" ]; then
+              echo "pr_url=$EXISTING_PR_URL" >> "$GITHUB_OUTPUT"
+              echo "Found existing PR: $EXISTING_PR_URL"
+            else
+              echo "::warning::Could not extract PR URL from 422 response"
+              FALLBACK_PR_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pulls"
+              echo "pr_url=$FALLBACK_PR_URL" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "::error::create PR returned HTTP $HTTP"
+            cat /tmp/pr_response.json
+            exit 1
+          fi
+
+  # =====================================================================
+  # tidy: cleanup orphaned issue branches + toggle stale labels.
+  # =====================================================================
+  tidy:
+    needs: [detect, build]
+    if: |
+      github.ref == 'refs/heads/main' || github.ref == 'refs/heads/devops'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     steps:
       - name: Delete orphaned issue branches + toggle stale labels
         env:
-          # tidy talks to the in-repo API (delete branches, toggle
-          # labels); use the forgejo-actions auto-token.
-          FORGEJO_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          FORGEJO_TOKEN:     ${{ github.token }}
+          REPO:              ${{ github.repository }}
           ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
           if [ "$PLATFORM" = "forgejo" ]; then
-            # Don't silently fall back to a placeholder URL; a wrong
-            # server would otherwise cause API calls to fail with
-            # connection errors while the job still reports green.
             if [ -z "${GITHUB_SERVER_URL:-}" ] || [ "$GITHUB_SERVER_URL" = "http://forgejo:3000" ]; then
               echo "::error::GITHUB_SERVER_URL is unset or defaulted to placeholder: '$GITHUB_SERVER_URL'"
-              echo "::error::tidy cannot talk to the Forgejo API. Check runner / Forgejo Actions configuration."
+              echo "::error::tidy cannot talk to the Forgejo API."
               exit 1
             fi
           fi
