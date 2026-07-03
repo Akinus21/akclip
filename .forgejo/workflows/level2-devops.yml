@@ -2,7 +2,8 @@ name: Level 2 — Devops
 run-name: "▲ ${{ github.event.head_commit.message }}"
 on:
   push:
-    branches: [${{ vars.DEVOPS_BRANCH || 'devops' }}]
+    branches:
+      - ${{ vars.DEVOPS_BRANCH || 'devops' }}
 
 # Workflow-level env. All values default if their corresponding
 # repo variable is unset; users configure via Forgejo repo
