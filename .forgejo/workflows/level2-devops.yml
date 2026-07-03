@@ -1,62 +1,174 @@
 name: Level 2 — Devops
-run-name: "→ ${{ vars.MAIN_BRANCH || 'main' }} ← ${{ github.ref_name }}"
-
+run-name: "▲ ${{ github.event.head_commit.message }}"
 on:
   push:
-    branches: [devops]  # edit if your staging branch is named differently
+    branches: [${{ vars.DEVOPS_BRANCH || 'devops' }}]
 
+# Workflow-level env. All values default if their corresponding
+# repo variable is unset; users configure via Forgejo repo
+# variables (Settings → Actions → Variables).
+#
+#   vars.BOT_NAME           - Git identity for bot commits
+#   vars.BOT_EMAIL          - Git email for bot commits
+#   vars.MAIN_BRANCH        - Branch treated as 'main' (default: main).
+#   vars.DEVOPS_BRANCH      - Same constraint as MAIN_BRANCH.
+#   vars.ISSUE_BRANCH_PREFIX - Same constraint.
+#   vars.SOURCE_BIN_NAME    - Override the auto-detected binary name
+#   vars.OPENCODE_MODEL     - Optional model override for `opencode run --model`.
+#
 env:
-  BOT_NAME:          ${{ vars.BOT_NAME || 'devops-bot' }}
-  BOT_EMAIL:         ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-  DEVOPS_BRANCH:     ${{ vars.DEVOPS_BRANCH || 'devops' }}
-  MAIN_BRANCH:       ${{ vars.MAIN_BRANCH || 'main' }}
-  OPENCODE_MODEL:    ${{ vars.OPENCODE_MODEL || '' }}
-  GITHUB_SERVER_URL: ${{ github.server_url }}
-  GITHUB_REPOSITORY: ${{ github.repository }}
-  RUNNER_LABEL:      ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-  CONTAINER_IMAGE:   ${{ vars.CONTAINER_IMAGE || '' }}
+  BOT_NAME:              ${{ vars.BOT_NAME || 'devops-bot' }}
+  BOT_EMAIL:             ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+  MAIN_BRANCH:           ${{ vars.MAIN_BRANCH || 'main' }}
+  DEVOPS_BRANCH:         ${{ vars.DEVOPS_BRANCH || 'devops' }}
+  ISSUE_BRANCH_PREFIX:   ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
+  SOURCE_BIN_NAME:       ${{ vars.SOURCE_BIN_NAME || '' }}
+  OPENCODE_MODEL:        ${{ vars.OPENCODE_MODEL || '' }}
+  GITHUB_SERVER_URL:     ${{ github.server_url }}
+  GITHUB_REPOSITORY:     ${{ github.repository }}
+  PLATFORM:              ${{ vars.PLATFORM || 'forgejo' }}
+  RUNNER_LABEL:          ${{ vars.RUNNER_LABEL || 'rust-ci' }}
+  CONTAINER_IMAGE:       ${{ vars.CONTAINER_IMAGE || '' }}
 
 concurrency:
   group: level2-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   # ============================================================
-  # build: validate the Rust project builds with cargo.
-  # No push — this is a staging check only.
-  # AI-fix loop on failure.
+  # Detect: figure out language, binary name, version source.
   # ============================================================
-  build:
+  detect:
+    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
+    container: ${{ vars.CONTAINER_IMAGE || '' }}
+    outputs:
+      language:    ${{ steps.det.outputs.language }}
+      bin_name:    ${{ steps.det.outputs.bin_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect project metadata
+        id: det
+        run: |
+          set -euo pipefail
+          REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
+
+          # Language detection.
+          if   [ -f Cargo.toml ];   then LANG=rust
+          elif [ -f go.mod ];       then LANG=go
+          elif [ -f package.json ]; then LANG=node
+          elif [ -f pyproject.toml ] || [ -f setup.py ]; then LANG=python
+          else LANG=other
+          fi
+
+          # Binary name.
+          BIN="$SOURCE_BIN_NAME"
+          if [ -z "$BIN" ]; then
+            case "$LANG" in
+              rust)
+                BIN=$(grep -m1 '^name' Cargo.toml | sed 's/name *= *"\(.*\)"/\1/')
+                ;;
+              go)
+                BIN=$(grep -m1 '^module' go.mod | awk '{print $2}' | awk -F/ '{print $NF}')
+                [ -z "$BIN" ] && BIN="$REPO_NAME"
+                ;;
+              node)
+                BIN=$(python3 -c "import json; print(json.load(open('package.json')).get('name', '$REPO_NAME'))" 2>/dev/null || echo "$REPO_NAME")
+                ;;
+              python)
+                BIN=$(grep -m1 '^name' pyproject.toml 2>/dev/null | sed 's/name *= *"\(.*\)"/\1/')
+                [ -z "$BIN" ] && BIN="$REPO_NAME"
+                ;;
+              *)
+                BIN="$REPO_NAME"
+                ;;
+            esac
+          fi
+
+          {
+            echo "language=$LANG"
+            echo "bin_name=$BIN"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "detect: language=$LANG bin=$BIN"
+
+  # ============================================================
+  # build-iterate: build + test, AI-fix on failure (3 attempts).
+  # ============================================================
+  build-iterate:
+    needs: detect
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ github.token }}
 
-      - name: Preflight
+      - name: Preflight opencode on PATH
+        run: |
+          command -v opencode >/dev/null 2>&1 || {
+            echo "::error::opencode CLI not on PATH; install it on the runner and ensure the directory is on PATH."
+            exit 1
+          }
+
+      - name: Setup Rust
+        if: needs.detect.outputs.language == 'rust'
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Install FUSE build dependencies (Linux)
+        if: needs.detect.outputs.language == 'rust' && runner.os == 'Linux'
         run: |
           set -euo pipefail
-          command -v cargo >/dev/null 2>&1 || {
-            echo "::error::cargo not on PATH — rebuild the rust-ci image"
-            exit 1
-          }
-          command -v opencode >/dev/null 2>&1 || {
-            echo "::error::opencode not on PATH"
-            exit 1
-          }
-          [ -n "${{ github.token }}" ] || {
-            echo "::error::github.token is empty"
-            exit 1
-          }
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=""; fi
+          $SUDO apt-get update -q
+          $SUDO apt-get install -y --no-install-recommends pkg-config libfuse3-dev libfuse-dev
 
-      - name: Build project (iteration 0)
+      - name: Setup Go
+        if: needs.detect.outputs.language == 'go'
+        uses: https://github.com/actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Setup Node
+        if: needs.detect.outputs.language == 'node'
+        uses: https://github.com/actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        if: needs.detect.outputs.language == 'python'
+        uses: https://github.com/actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build + Test (iteration 0)
         id: build
         continue-on-error: true
         run: |
           set -o pipefail
-          cargo build --release 2>&1 | tee /tmp/build.log
+          case "${{ needs.detect.outputs.language }}" in
+            rust)
+              cargo build --release 2>&1 | tee /tmp/build.log
+              cargo test  --release 2>&1 | tee -a /tmp/build.log
+              ;;
+            go)
+              go build ./... 2>&1 | tee /tmp/build.log
+              go test  ./... 2>&1 | tee -a /tmp/build.log
+              ;;
+            node)
+              npm ci   2>&1 | tee /tmp/build.log
+              npm test 2>&1 | tee -a /tmp/build.log
+              ;;
+            python)
+              pip install -e . -q 2>&1 | tee /tmp/build.log
+              python -m pytest   2>&1 | tee -a /tmp/build.log
+              ;;
+            *)
+              echo "No build configured for language: ${{ needs.detect.outputs.language }}"
+              ;;
+          esac
 
       - name: AI-fix loop (3 attempts)
         if: steps.build.outcome == 'failure'
@@ -73,21 +185,21 @@ jobs:
               log = 'No build log available.'
           print('# Task')
           print()
-          print('The cargo build below failed. Read the source code and Cargo.toml, find the root cause, and fix it.')
+          print('The build below failed. Read the source code, find the root cause, and fix it.')
           print('Do not output JSON. Edit files directly using your tools.')
           print()
           print('# Workflow')
           print()
-          print('1. Read the Cargo.toml and source files.')
-          print('2. Locate the root cause of the build failure from the log below.')
-          print('3. Make the minimal fix. Edit files in place.')
-          print('4. Do not commit — the workflow commits and pushes the diff after you return.')
+          print('1. Read the relevant source files. The build log points at the first error - trace it back to the offending code.')
+          print('2. Make the minimal fix.')
+          print('3. After editing, run `cargo build --release && cargo test --release` to confirm the fix. Both build AND tests must pass.')
+          print('4. Do not commit. The workflow commits and pushes the diff after opencode returns.')
           print()
           print('# Rules')
           print()
           print('- Make the minimal change that fixes the build.')
-          print('- Do NOT edit `.forgejo/workflows/*`.')
-          print('- Prefer fixing the source code or Cargo.toml over changing the build configuration.')
+          print('- Do NOT edit `AGENTS.md`, `.forgejo/workflows/*`, or `Formula/*`.')
+          print('- Do NOT modify `Cargo.toml` version.')
           print()
           print('# Build log (last 12KB)')
           print()
@@ -110,14 +222,20 @@ jobs:
             git config user.email "$BOT_EMAIL"
             git add -A
             if ! git diff --staged --quiet; then
-              git commit -m "fix(ci): cargo build AI-fix iteration $iter"
+              git commit -m "fix(ci): AI build-fix iteration $iter"
               git push
             else
               echo "opencode produced no changes this iteration."
             fi
 
             set +e
-            cargo build --release 2>&1 | tee /tmp/build.log
+            case "${{ needs.detect.outputs.language }}" in
+              rust)   cargo build --release 2>&1 | tee /tmp/build.log; cargo test --release 2>&1 | tee -a /tmp/build.log ;;
+              go)     go build ./... 2>&1 | tee /tmp/build.log; go test ./... 2>&1 | tee -a /tmp/build.log ;;
+              node)   npm ci 2>&1 | tee /tmp/build.log; npm test 2>&1 | tee -a /tmp/build.log ;;
+              python) pip install -e . -q 2>&1 | tee /tmp/build.log; python -m pytest 2>&1 | tee -a /tmp/build.log ;;
+              *)      exit 1 ;;
+            esac
             BUILD_RC=$?
             set -e
             if [ "$BUILD_RC" = "0" ]; then
@@ -129,185 +247,125 @@ jobs:
           exit 1
 
   # ============================================================
-  # retrigger-issue-prs: when devops moves forward, merge devops
-  # into every open issue-* PR branch so Level 3 build-iterate
-  # re-runs automatically against the new base.
-  # ============================================================
-  retrigger-issue-prs:
-    needs: build
-    if: needs.build.result == 'success'
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
-    steps:
-      - name: Update all open issue PR branches
-        env:
-          FORGEJO_TOKEN: ${{ github.token }}
-          REPO:          ${{ github.repository }}
-          PREFIX:        ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
-        run: |
-          set -euo pipefail
-          python3 - << 'PYEOF2'
-          import os, json, urllib.request, urllib.error
-
-          TOKEN  = os.environ['FORGEJO_TOKEN']
-          REPO   = os.environ['REPO']
-          SERVER = os.environ['GITHUB_SERVER_URL']
-          PREFIX = os.environ.get('PREFIX', 'issue-')
-
-          def api(method, path, body=None):
-              data = json.dumps(body).encode() if body else None
-              req = urllib.request.Request(
-                  f"{SERVER}/api/v1/{path}", data=data, method=method,
-                  headers={"Authorization": f"token {TOKEN}",
-                           "Content-Type": "application/json"})
-              try:
-                  with urllib.request.urlopen(req) as r:
-                      return json.loads(r.read() or b'{}')
-              except urllib.error.HTTPError as e:
-                  print(f"HTTP {e.code}: {method} {path}")
-                  return None
-
-          pulls = api("GET", f"repos/{REPO}/pulls?state=open&base=devops&limit=50") or []
-          issue_prs = [p for p in pulls
-                       if p.get('head', {}).get('ref', '').startswith(PREFIX)]
-
-          if not issue_prs:
-              print("no open issue PRs targeting devops — nothing to retrigger")
-          else:
-              for pr in issue_prs:
-                  branch = pr['head']['ref']
-                  pr_num = pr['number']
-                  result = api("POST", f"repos/{REPO}/pulls/{pr_num}/update")
-                  if result is not None:
-                      print(f"updated PR #{pr_num} ({branch}) with latest devops")
-                  else:
-                      print(f"failed to update PR #{pr_num} ({branch})")
-          PYEOF2
-
-  # ============================================================
-  # create-pr: open devops → main PR.
+  # create-pr: open PR from devops → main after successful build.
   # ============================================================
   create-pr:
-    needs: [build, retrigger-issue-prs]
-    if: needs.build.result == 'success'
+    needs: [detect, build-iterate]
+    if: needs.build-iterate.result == 'success'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
+    outputs:
+      pr_url: ${{ steps.pr.outputs.pr_url }}
     steps:
-      - name: Open PR devops -> main
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create PR
+        id: pr
         env:
           FORGEJO_TOKEN: ${{ github.token }}
-          HEAD:          ${{ env.DEVOPS_BRANCH }}
-          BASE:          ${{ env.MAIN_BRANCH }}
+          DEVOPS_BRANCH: ${{ vars.DEVOPS_BRANCH || 'devops' }}
+          MAIN_BRANCH:  ${{ vars.MAIN_BRANCH || 'main' }}
         run: |
           set -euo pipefail
-          EXISTING=$(curl -s \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls?state=open&head=$HEAD&base=$BASE" \
-            -H "Authorization: token $FORGEJO_TOKEN")
-          COUNT=$(echo "$EXISTING" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
-          if [ "$COUNT" -gt 0 ]; then
-            echo "PR already open for $HEAD -> $BASE - skipping."
-            exit 0
+
+          if [ -z "${FORGEJO_TOKEN:-}" ]; then
+            echo "::error::FORGEJO_TOKEN is empty"
+            exit 1
           fi
-          python3 - > /tmp/pr_body.json << 'PYEOF'
-          import json, os
+
+          # Find the issue branch that was just merged to devops.
+          # The commit message should reference an issue.
+          COMMIT_MSG=$(git log -1 --format='%s' HEAD)
+          ISSUE_NUM=$(echo "$COMMIT_MSG" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+          if [ -z "$ISSUE_NUM" ]; then
+            echo "No issue number found in commit message: $COMMIT_MSG"
+            # Try to find a recently merged issue branch
+            ISSUE_NUM=$(git log --oneline --all --decorate | grep -m1 "merge.*issue-" | grep -oE 'issue-[0-9]+' | grep -oE '[0-9]+' || echo "")
+          fi
+
+          PR_TITLE="Merge devops into main"
+          PR_BODY="Automated PR to merge the devops branch into main."
+
+          # Create PR via API
+          python3 - > /tmp/pr_payload.json <<PYEOF
+          import json
           print(json.dumps({
-              'title': os.environ['HEAD'] + ' -> ' + os.environ['BASE'],
-              'head':  os.environ['HEAD'],
-              'base':  os.environ['BASE'],
-              'body':  'Automated PR from CI pipeline.',
-          }))
+              "title": "$PR_TITLE",
+              "head": "$DEVOPS_BRANCH",
+              "base": "$MAIN_BRANCH",
+              "body": """$PR_BODY
+
+              Closes #$ISSUE_NUM"""
+          }, ensure_ascii=False))
           PYEOF
-          RESP=$(curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
+
+          echo "=== PR payload ==="
+          cat /tmp/pr_payload.json
+
+          HTTP=$(curl -s -o /tmp/pr_response.json -w "%{http_code}" \
+            -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
             -H "Authorization: token $FORGEJO_TOKEN" \
             -H "Content-Type: application/json" \
-            -d @/tmp/pr_body.json)
-          if echo "$RESP" | grep -q '"id"'; then
-            echo "PR opened for $HEAD -> $BASE"
+            --data-binary @/tmp/pr_payload.json)
+
+          echo "create PR HTTP $HTTP"
+          if [ "$HTTP" = "201" ]; then
+            PR_URL=$(python3 -c "import json; print(json.load(open('/tmp/pr_response.json')).get('html_url', ''))")
+            echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
+            echo "PR created: $PR_URL"
+          elif [ "$HTTP" = "422" ]; then
+            # PR might already exist
+            echo "PR may already exist (422 Unprocessable Entity)"
+            cat /tmp/pr_response.json
           else
-            echo "::warning::PR creation failed: $RESP"
+            echo "::error::create PR returned HTTP $HTTP"
+            cat /tmp/pr_response.json
             exit 1
           fi
 
   # ============================================================
-  # close-merged-issue: scan commits for Fixes #N markers.
+  # close-merged-issue: close the issue that was just fixed.
   # ============================================================
   close-merged-issue:
-    needs: create-pr
+    needs: [detect, create-pr]
     if: needs.create-pr.result == 'success'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 50
-          token: ${{ github.token }}
+          fetch-depth: 0
 
-      - name: Capture commits on this branch
-        id: scan
-        run: |
-          set -euo pipefail
-          git log "$MAIN_BRANCH..HEAD" --pretty=%B > /tmp/commits.txt || true
-          {
-            echo "commits<<EOF"
-            cat /tmp/commits.txt
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Close issues referenced by Fixes/Closes markers
+      - name: Close merged issue
         env:
-          FORGEJO_TOKEN:     ${{ github.token }}
-          REPO:              ${{ github.repository }}
-          COMMITS:           ${{ steps.scan.outputs.commits }}
-          GITHUB_SERVER_URL: ${{ github.server_url }}
-          MAIN_BRANCH:       ${{ vars.MAIN_BRANCH || 'main' }}
+          FORGEJO_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          COMMITS="$COMMITS" \
-          FORGEJO_TOKEN="$FORGEJO_TOKEN" \
-          REPO="$REPO" \
-          GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
-          python3 - << 'PYEOF'
-          import os, re, sys, json, urllib.request, urllib.error
 
-          TOKEN  = os.environ['FORGEJO_TOKEN']
-          REPO   = os.environ['REPO']
-          SERVER = os.environ['GITHUB_SERVER_URL']
-          commits = os.environ.get('COMMITS', '')
+          # Get the issue number from the commit message
+          COMMIT_MSG=$(git log -1 --format='%s' HEAD)
+          ISSUE_NUM=$(echo "$COMMIT_MSG" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
 
-          issue_nums = sorted(set(int(m.group(1)) for m in re.finditer(
-              r'(?i)\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)', commits
-          )))
+          if [ -z "$ISSUE_NUM" ]; then
+            echo "No issue number found in commit message: $COMMIT_MSG"
+            echo "Skipping issue close."
+            exit 0
+          fi
 
-          if not issue_nums:
-              print("no Fixes/Closes #N markers found")
-              sys.exit(0)
+          echo "Closing issue #$ISSUE_NUM"
 
-          def api(method, path, body=None):
-              data = json.dumps(body).encode() if body else None
-              req = urllib.request.Request(
-                  f"{SERVER}/api/v1/{path}", data=data, method=method,
-                  headers={"Authorization": f"token {TOKEN}",
-                           "Content-Type": "application/json"})
-              try:
-                  with urllib.request.urlopen(req) as r:
-                      return json.loads(r.read() or b'{}')
-              except urllib.error.HTTPError as e:
-                  print(f"HTTP {e.code}: {method} {path}")
-                  return None
+          HTTP=$(curl -s -o /tmp/close_response.json -w "%{http_code}" \
+            -X PATCH "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUM" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"state": "closed"}')
 
-          for n in issue_nums:
-              issue = api("GET", f"repos/{REPO}/issues/{n}")
-              if not issue:
-                  print(f"issue #{n} not found")
-                  continue
-              if issue.get('state') == 'closed':
-                  print(f"issue #{n} already closed")
-                  continue
-              if 'pull_request' in issue:
-                  print(f"#{n} is a PR, skipping")
-                  continue
-              api("POST", f"repos/{REPO}/issues/{n}/comments",
-                  {"body": "Closed automatically: merged into main via this PR."})
-              ok = api("PATCH", f"repos/{REPO}/issues/{n}", {"state": "closed"})
-              print(f"closed issue #{n}: {'ok' if ok else 'failed'}")
-          PYEOF
+          echo "close issue HTTP $HTTP"
+          if [ "$HTTP" = "200" ]; then
+            echo "Issue #$ISSUE_NUM closed successfully"
+          else
+            echo "::warning::close issue returned HTTP $HTTP"
+            cat /tmp/close_response.json
+          fi
