@@ -3,7 +3,7 @@ run-name: "→ ${{ vars.MAIN_BRANCH || 'main' }} ← ${{ github.ref_name }}"
 
 on:
   push:
-    branches: [devops]
+    branches: [devops]  # edit if your staging branch is named differently
 
 env:
   BOT_NAME:          ${{ vars.BOT_NAME || 'devops-bot' }}

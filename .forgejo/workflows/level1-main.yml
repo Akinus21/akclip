@@ -2,7 +2,7 @@ name: Level 1 — Main
 run-name: "▲ ${{ github.event.head_commit.message }}"
 on:
   push:
-    branches: [main]
+    branches: [main]  # edit if your default branch is named differently
 
 # Workflow-level env. All values default if their corresponding
 # repo variable is unset; users configure via Forgejo repo
