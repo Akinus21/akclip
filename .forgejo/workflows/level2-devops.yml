@@ -294,7 +294,15 @@ jobs:
           PR_BODY="Automated PR to merge the devops branch into main."
 
           # Create PR via API
-          python3 -c "import json; print(json.dumps({\"title\": \"$PR_TITLE\", \"head\": \"$DEVOPS_BRANCH\", \"base\": \"$MAIN_BRANCH\", \"body\": \"$PR_BODY\n\nCloses #$ISSUE_NUM\"}, ensure_ascii=False))" > /tmp/pr_payload.json
+          python3 -c "
+import json
+d = {
+    'title': 'Merge devops into main',
+    'head': '''$DEVOPS_BRANCH'''.strip(),
+    'base': '''$MAIN_BRANCH'''.strip(),
+    'body': 'Automated PR to merge the devops branch into main.\n\nCloses #' + '''$ISSUE_NUM'''
+}
+print(json.dumps(d, ensure_ascii=False))" > /tmp/pr_payload.json
 
           echo "=== PR payload ==="
           cat /tmp/pr_payload.json
