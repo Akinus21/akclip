@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   # ============================================================
-  # build: validate the Containerfile builds cleanly.
+  # build: validate the Rust project builds with cargo.
   # No push — this is a staging check only.
   # AI-fix loop on failure.
   # ============================================================
@@ -38,8 +38,8 @@ jobs:
       - name: Preflight
         run: |
           set -euo pipefail
-          command -v podman >/dev/null 2>&1 || {
-            echo "::error::podman not on PATH — rebuild the rust-ci image"
+          command -v cargo >/dev/null 2>&1 || {
+            echo "::error::cargo not on PATH — rebuild the rust-ci image"
             exit 1
           }
           command -v opencode >/dev/null 2>&1 || {
@@ -51,12 +51,12 @@ jobs:
             exit 1
           }
 
-      - name: Build image (iteration 0)
+      - name: Build project (iteration 0)
         id: build
         continue-on-error: true
         run: |
           set -o pipefail
-          podman build --tag niello:staging . 2>&1 | tee /tmp/build.log
+          cargo build --release 2>&1 | tee /tmp/build.log
 
       - name: AI-fix loop (3 attempts)
         if: steps.build.outcome == 'failure'
@@ -73,12 +73,12 @@ jobs:
               log = 'No build log available.'
           print('# Task')
           print()
-          print('The container image build below failed. Read the Containerfile and any supporting files, find the root cause, and fix it.')
+          print('The cargo build below failed. Read the source code and Cargo.toml, find the root cause, and fix it.')
           print('Do not output JSON. Edit files directly using your tools.')
           print()
           print('# Workflow')
           print()
-          print('1. Read the Containerfile and any related files (os-release override, systemd units, scripts).')
+          print('1. Read the Cargo.toml and source files.')
           print('2. Locate the root cause of the build failure from the log below.')
           print('3. Make the minimal fix. Edit files in place.')
           print('4. Do not commit — the workflow commits and pushes the diff after you return.')
@@ -87,7 +87,7 @@ jobs:
           print()
           print('- Make the minimal change that fixes the build.')
           print('- Do NOT edit `.forgejo/workflows/*`.')
-          print('- Prefer fixing the Containerfile or supporting files over changing the base image unless the base image is clearly the problem.')
+          print('- Prefer fixing the source code or Cargo.toml over changing the build configuration.')
           print()
           print('# Build log (last 12KB)')
           print()
@@ -110,14 +110,14 @@ jobs:
             git config user.email "$BOT_EMAIL"
             git add -A
             if ! git diff --staged --quiet; then
-              git commit -m "fix(ci): Containerfile AI-fix iteration $iter"
+              git commit -m "fix(ci): cargo build AI-fix iteration $iter"
               git push
             else
               echo "opencode produced no changes this iteration."
             fi
 
             set +e
-            podman build --tag niello:staging . 2>&1 | tee /tmp/build.log
+            cargo build --release 2>&1 | tee /tmp/build.log
             BUILD_RC=$?
             set -e
             if [ "$BUILD_RC" = "0" ]; then
