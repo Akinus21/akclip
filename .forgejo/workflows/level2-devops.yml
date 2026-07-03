@@ -270,6 +270,11 @@ jobs:
         run: |
           set -euo pipefail
 
+          echo "=== GITHUB_OUTPUT env ==="
+          echo "GITHUB_OUTPUT='$GITHUB_OUTPUT'"
+          echo "GITHUB_OUTPUT contents before anything:"
+          cat "$GITHUB_OUTPUT" 2>/dev/null || echo "(file missing or empty)"
+
           if [ -z "${FORGEJO_TOKEN:-}" ]; then
             echo "::error::FORGEJO_TOKEN is empty"
             exit 1
@@ -357,11 +362,15 @@ if matches:
               echo "=== end GITHUB_OUTPUT ==="
             else
               echo "::warning::Could not extract PR URL from 422 response"
+              # Fallback: use the PR list URL as a placeholder
+              FALLBACK_PR_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pulls"
+              echo "pr_url=$FALLBACK_PR_URL" >> "$GITHUB_OUTPUT"
+              echo "Using fallback PR URL: $FALLBACK_PR_URL"
               echo "=== GITHUB_OUTPUT ==="
               cat "$GITHUB_OUTPUT" || echo "(empty or missing)"
               echo "=== end GITHUB_OUTPUT ==="
               # Don't exit 1 - the PR might exist but we couldn't parse the URL
-              # The job can still succeed, just with empty pr_url output
+              # The job can still succeed, just with fallback pr_url output
             fi
           else
             echo "::error::create PR returned HTTP $HTTP"
