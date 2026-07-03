@@ -316,9 +316,16 @@ jobs:
             echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
             echo "PR created: $PR_URL"
           elif [ "$HTTP" = "422" ]; then
-            # PR might already exist
+            # PR might already exist — try to extract URL from response
             echo "PR may already exist (422 Unprocessable Entity)"
-            cat /tmp/pr_response.json
+            EXISTING_PR_URL=$(python3 -c "import json; print(json.load(open('/tmp/pr_response.json')).get('url', ''))" 2>/dev/null || echo "")
+            if [ -n "$EXISTING_PR_URL" ]; then
+              echo "pr_url=$EXISTING_PR_URL" >> "$GITHUB_OUTPUT"
+              echo "Found existing PR: $EXISTING_PR_URL"
+            else
+              cat /tmp/pr_response.json
+              exit 1
+            fi
           else
             echo "::error::create PR returned HTTP $HTTP"
             cat /tmp/pr_response.json
