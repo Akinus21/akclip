@@ -30,6 +30,16 @@ If an issue lacks these labels:
 If an issue has other labels only (not bug/enhancement):
 - Treat it as a skip case per above
 
+### Skip Behavior
+**ALWAYS post a comment when skipping, regardless of the reason.** If you skip for ANY reason — missing labels, environmental issues (CI configuration problems, missing dependencies, etc.), cannot reproduce the issue, or any other circumstance that prevents completing the fix — you MUST post a descriptive comment to the issue explaining why before exiting.
+
+When skipping:
+1. Write `/tmp/triage.json` with:
+   ```json
+   {"action": "skip", "reason": "<explanation of why skipping>"}
+   ```
+2. Post a comment to the issue explaining what happened and why it cannot be fixed automatically
+
 ---
 
 ## Pipeline Flow

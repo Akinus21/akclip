@@ -131,8 +131,16 @@ jobs:
               'Execute Level 3 as described: implement the fix, verify, validate,',
               'sync workflows, and push to devops when complete.',
               '',
-              'Remember: Only issues with \"bug\" or \"enhancement\" labels are processed.',
+              'Remember: Only issues with "bug" or "enhancement" labels are processed.',
               'Other labels should be skipped with a comment posted to the issue.',
+              '',
+              'IMPORTANT - Skip Behavior: If you skip for ANY reason (missing labels,',
+              'environmental issues, cannot reproduce, etc.), you MUST:',
+              '1. Write /tmp/triage.json with: {"action": "skip", "reason": "<why>"}',
+              '2. Post a descriptive comment to the issue explaining why',
+              '   Example: "Auto-triage: skipping this issue. The build failure is due to',
+              '   CI environment configuration (podman storage.conf missing runroot),"',
+              '   not code in this repository."',
           ]
           task_section = '\n'.join(task_lines) + '\n'
 
@@ -152,3 +160,26 @@ jobs:
             --pure \
             --dangerously-skip-permissions \
             $MODEL_ARG
+
+      - name: Post skip comment if triage.json indicates skip
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          if [ ! -f /tmp/triage.json ]; then
+            echo "No triage.json found — opencode did not request skip"
+            exit 0
+          fi
+          ACTION=$(python3 -c "import json; print(json.load(open('/tmp/triage.json')).get('action',''))" 2>/dev/null || echo "")
+          if [ "$ACTION" != "skip" ]; then
+            echo "Action is '$ACTION' — not skipping"
+            exit 0
+          fi
+          REASON=$(python3 -c "import json; print(json.load(open('/tmp/triage.json')).get('reason',''))" 2>/dev/null || echo "Unknown reason")
+          echo "Posting skip comment for action=skip"
+          curl -fsS \
+            -X POST \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"body\": \"## Auto-triage: Skipping Issue\n\n$REASON\n\n*This is an automated skip comment.*\"}"
