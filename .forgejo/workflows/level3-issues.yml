@@ -139,8 +139,7 @@ jobs:
               '1. Write /tmp/triage.json with: {"action": "skip", "reason": "<why>"}',
               '2. Post a descriptive comment to the issue explaining why',
               '   Example: "Auto-triage: skipping this issue. The build failure is due to',
-              '   CI environment configuration (podman storage.conf missing runroot),"',
-              '   not code in this repository."',
+              '   CI environment configuration, not code in this repository."',
           ]
           task_section = '\n'.join(task_lines) + '\n'
 
