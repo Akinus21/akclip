@@ -283,11 +283,11 @@ jobs:
           # Find the issue branch that was just merged to devops.
           # The commit message should reference an issue.
           COMMIT_MSG=$(git log -1 --format='%s' HEAD)
-          ISSUE_NUM=$(echo "$COMMIT_MSG" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+          ISSUE_NUM=$(echo "$COMMIT_MSG" | grep -oE '#[0-9]+' | head -1 | tr -d '#' || true)
           if [ -z "$ISSUE_NUM" ]; then
             echo "No issue number found in commit message: $COMMIT_MSG"
             # Try to find a recently merged issue branch
-            ISSUE_NUM=$(git log --oneline --all --decorate | grep -m1 "merge.*issue-" | grep -oE 'issue-[0-9]+' | grep -oE '[0-9]+' || echo "")
+            ISSUE_NUM=$(git log --oneline --all --decorate | grep -m1 "merge.*issue-" | grep -oE 'issue-[0-9]+' | grep -oE '[0-9]+' || true || echo "")
           fi
 
           PR_TITLE="Merge devops into main"
@@ -370,7 +370,7 @@ jobs:
 
           # Get the issue number from the commit message
           COMMIT_MSG=$(git log -1 --format='%s' HEAD)
-          ISSUE_NUM=$(echo "$COMMIT_MSG" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+          ISSUE_NUM=$(echo "$COMMIT_MSG" | grep -oE '#[0-9]+' | head -1 | tr -d '#' || true)
 
           if [ -z "$ISSUE_NUM" ]; then
             echo "No issue number found in commit message: $COMMIT_MSG"
