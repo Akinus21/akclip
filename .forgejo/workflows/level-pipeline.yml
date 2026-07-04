@@ -33,7 +33,6 @@ env:
   OPENCODE_MODEL:        ${{ vars.OPENCODE_MODEL || '' }}
   RUNNER_LABEL:         ${{ vars.RUNNER_LABEL || 'rust-ci' }}
   CONTAINER_IMAGE:      ${{ vars.CONTAINER_IMAGE || '' }}
-  SKIP_MARKER:          ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
   PLATFORM:             ${{ vars.PLATFORM || 'forgejo' }}
 
 concurrency:

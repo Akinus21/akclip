@@ -60,7 +60,6 @@ BREW_TAP_REPO=__BREW_TAP_REPO__
 BREW_TAP_BRANCH=__BREW_TAP_BRANCH__
 SOURCE_BIN_NAME=__SOURCE_BIN_NAME__
 OPENCODE_MODEL=__OPENCODE_MODEL__
-SKIP_MARKER=__SKIP_MARKER__
 PLATFORM=__PLATFORM__
 ```
 
@@ -87,7 +86,7 @@ opencode run "Fix the build error in /tmp/build.log. Read the source code, make 
 ```
 After each opencode fix, re-run build. If still failing after 3 attempts, exit 1.
 
-Commit each fix: `git add -A && git commit -m "fix(ci): AI build-fix iteration N [__SKIP_MARKER__]"`
+Commit each fix: `git add -A && git commit -m "fix(ci): AI build-fix iteration N"`
 
 ### 3. Branch-Specific Action
 
@@ -99,9 +98,9 @@ Commit each fix: `git add -A && git commit -m "fix(ci): AI build-fix iteration N
 5. Create PR to devops via API: `POST .../pulls` with `head=issue-N`, `base=devops`, body="Fixes #N"
 6. Exit 0
 
-**If push to main (no __SKIP_MARKER__ in commit):**
+**If push to main:**
 1. Bump version: PATCH+1 in version file (VF)
-2. `git add -A && git commit -m "chore: bump version to N [__SKIP_MARKER__]"`
+2. `git add -A && git commit -m "chore: bump version to N"`
 3. Build release artifact to dist/
 4. Generate release notes via opencode: ask opencode to write 3-5 bullet points from `git log --oneline -30` into /tmp/notes.txt
 5. Create release via API: `POST .../releases` with tag vN, body from /tmp/notes.txt
@@ -110,7 +109,7 @@ Commit each fix: `git add -A && git commit -m "fix(ci): AI build-fix iteration N
 8. If BREW_TAP_ENABLED=true: render Formula/ file with bottle shas, commit+push, sync to tap repo
 9. Run tidy (see step 4)
 
-**If push to devops (no __SKIP_MARKER__):**
+**If push to devops:**
 1. Build+test (must pass)
 2. Create PR to main via API
 3. Run tidy
@@ -172,7 +171,6 @@ replacements = {
     '__BREW_TAP_BRANCH__': os.environ.get('BREW_TAP_BRANCH',''),
     '__SOURCE_BIN_NAME__': os.environ.get('SOURCE_BIN_NAME',''),
     '__OPENCODE_MODEL__': os.environ.get('OPENCODE_MODEL',''),
-    '__SKIP_MARKER__': os.environ.get('SKIP_MARKER',''),
     '__PLATFORM__': os.environ.get('PLATFORM',''),
     '__CONTEXT__': os.environ.get('CONTEXT',''),
 }

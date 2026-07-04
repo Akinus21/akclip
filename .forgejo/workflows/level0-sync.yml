@@ -13,9 +13,7 @@ jobs:
   sync-workflows:
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
-    if: |
-      github.event_name == 'workflow_dispatch' ||
-      !contains(github.event.head_commit.message, '[release-bot-skip]')
+    if: github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout current repo
         uses: actions/checkout@v4
