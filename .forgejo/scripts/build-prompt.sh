@@ -2,7 +2,22 @@
 # Generates /tmp/pipeline_prompt.md from event context
 set -euo pipefail
 
-is_issue() { [[ "${ISSUE_NUMBER:-}" != "" ]]; }
+is_issue()    { [[ "${ISSUE_NUMBER:-}" != "" ]]; }
+is_comment()  { [[ "${COMMENT_BODY:-}" != "" ]]; }
+
+comment_context=""
+if is_comment && [[ "$COMMENT_BODY" == *@forgejo-actions* ]]; then
+    comment_context=$(python3 -c "
+import os
+body   = os.environ.get('COMMENT_BODY', '')
+number = os.environ.get('ISSUE_NUMBER', '')
+pr_num = os.environ.get('PR_NUMBER', '')
+print('# Comment Command\n')
+print(f'**Body:** {body}\n')
+print(f'**Issue:** {number or \"N/A\"}\n')
+print(f'**PR:** {pr_num or \"N/A\"}\n')
+" 2>/dev/null)
+fi
 
 if is_issue; then
     comments_md=$(python3 -c "
@@ -27,6 +42,7 @@ print(f'**Title:** {title}\n')
 print(f'**Body:**\n{body or \"(empty)\"}\n')
 print(f'**Comments:**\n{os.environ.get('COMMENTS_MD', '')}\n')
 " 2>/dev/null)
+    ALL_CONTEXT="${context}${comment_context}"
 else
     context=$(python3 -c "
 import os
@@ -38,6 +54,7 @@ print(f'**Ref:** {ref}\n')
 print(f'**Commit:** {sha}\n')
 print(f'**Message:** {msg}\n')
 " 2>/dev/null)
+    ALL_CONTEXT="${context}${comment_context}"
 fi
 
 cat > /tmp/pipeline_prompt.md <<"PROMPT_END"
@@ -129,6 +146,12 @@ Commit each fix: `git add -A && git commit -m "fix(ci): AI build-fix iteration N
 - Delete orphaned issue branches whose issues are closed (API: DELETE .../branches/name)
 - Mark bug/enhancement issues stale if no activity in 30 days
 
+**If @forgejo-actions mention in comment:**
+1. Parse the command from the comment body (e.g. "@forgejo-actions build" or "@forgejo-actions fix the tests")
+2. Execute the requested action on the referenced issue or PR
+3. Post a reply comment summarizing what was done
+4. Exit 0
+
 ## Git
 
 ```
@@ -182,7 +205,7 @@ replacements = {
     '__SOURCE_BIN_NAME__': os.environ.get('SOURCE_BIN_NAME',''),
     '__OPENCODE_MODEL__': os.environ.get('OPENCODE_MODEL',''),
     '__PLATFORM__': os.environ.get('PLATFORM',''),
-    '__CONTEXT__': os.environ.get('CONTEXT',''),
+    '__CONTEXT__': os.environ.get('ALL_CONTEXT',''),
 }
 for k, v in replacements.items():
     content = content.replace(k, v)
