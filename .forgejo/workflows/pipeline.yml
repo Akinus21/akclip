@@ -11,242 +11,56 @@ on:
     types: [created]
 
 env:
-  GITHUB_TOKEN:    ${{ github.token }}
-  GITHUB_SERVER_URL: ${{ github.server_url }}
+  GITHUB_TOKEN:       ${{ github.token }}
+  GITHUB_SERVER_URL:  ${{ github.server_url }}
   GITHUB_REPOSITORY: ${{ github.repository }}
-  BOT_NAME:       ${{ vars.BOT_NAME || 'devops-bot' }}
-  BOT_EMAIL:      ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-  MAIN_BRANCH:    ${{ vars.MAIN_BRANCH || 'main' }}
-  DEVOPS_BRANCH:  ${{ vars.DEVOPS_BRANCH || 'devops' }}
+  BOT_NAME:          ${{ vars.BOT_NAME || 'devops-bot' }}
+  BOT_EMAIL:         ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+  MAIN_BRANCH:       ${{ vars.MAIN_BRANCH || 'main' }}
+  DEVOPS_BRANCH:     ${{ vars.DEVOPS_BRANCH || 'devops' }}
   ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
-  BREW_TAP_ENABLED: ${{ vars.BREW_TAP_ENABLED || 'false' }}
-  BREW_TAP_REPO:  ${{ vars.BREW_TAP_REPO || '' }}
-  BREW_TAP_BRANCH: ${{ vars.BREW_TAP_BRANCH || 'main' }}
-  SOURCE_BIN_NAME: ${{ vars.SOURCE_BIN_NAME || 'akclip' }}
-  VERSION_FILE:   ${{ vars.VERSION_FILE || '' }}
-  PLATFORM:       ${{ vars.PLATFORM || 'forgejo' }}
-  OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL || '' }}
+  BREW_TAP_ENABLED:  ${{ vars.BREW_TAP_ENABLED || 'false' }}
+  BREW_TAP_REPO:     ${{ vars.BREW_TAP_REPO || '' }}
+  BREW_TAP_BRANCH:   ${{ vars.BREW_TAP_BRANCH || 'main' }}
+  SOURCE_BIN_NAME:    ${{ vars.SOURCE_BIN_NAME || 'akclip' }}
+  VERSION_FILE:      ${{ vars.VERSION_FILE || '' }}
+  PLATFORM:          ${{ vars.PLATFORM || 'forgejo' }}
+  OPENCODE_MODEL:    ${{ vars.OPENCODE_MODEL || '' }}
+  TAP_TOKEN:         ${{ secrets.TAP_TOKEN || '' }}
 
 concurrency:
   group: pipeline-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  detect:
-    if: github.event_name != 'issue_comment' && github.event_name != 'pull_request_review_comment'
+  orchestrate:
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
-    outputs:
-      LANG: ${{ steps.det.outputs.LANG }}
-      BIN: ${{ steps.det.outputs.BIN }}
-      VERSION: ${{ steps.det.outputs.VERSION }}
-      VF: ${{ steps.det.outputs.VF }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
           token: ${{ github.token }}
-      - name: Detect language
-        id: det
+
+      - name: Fetch issue comments
+        if: github.event_name == 'issues' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment'
         run: |
           set -euo pipefail
-          git config --global user.email "$BOT_EMAIL"
-          git config --global user.name "$BOT_NAME"
-          if [ -f Cargo.toml ]; then
-            echo "LANG=rust" >> $GITHUB_OUTPUT
-            echo "BIN=$(grep '^name = ' Cargo.toml | cut -d'"' -f2)" >> $GITHUB_OUTPUT
-            echo "VERSION=$(grep '^version = ' Cargo.toml | cut -d'"' -f2)" >> $GITHUB_OUTPUT
-            echo "VF=Cargo.toml" >> $GITHUB_OUTPUT
-          elif [ -f go.mod ]; then
-            echo "LANG=go" >> $GITHUB_OUTPUT
-            echo "BIN=$(head -1 go.mod | tr '/' '\n' | tail -1)" >> $GITHUB_OUTPUT
-            echo "VERSION=$(grep '^version ' go.mod | cut -d' ' -f2)" >> $GITHUB_OUTPUT
-            echo "VF=go.mod" >> $GITHUB_OUTPUT
-          elif [ -f package.json ]; then
-            echo "LANG=node" >> $GITHUB_OUTPUT
-            echo "BIN=$(node -p \"require('./package.json').name\")" >> $GITHUB_OUTPUT
-            echo "VERSION=$(node -p \"require('./package.json').version\")" >> $GITHUB_OUTPUT
-            echo "VF=package.json" >> $GITHUB_OUTPUT
-          elif [ -f pyproject.toml ]; then
-            echo "LANG=python" >> $GITHUB_OUTPUT
-            echo "BIN=$(grep '^name = ' pyproject.toml | cut -d'"' -f2)" >> $GITHUB_OUTPUT
-            echo "VERSION=$(grep '^version = ' pyproject.toml | cut -d'"' -f2)" >> $GITHUB_OUTPUT
-            echo "VF=pyproject.toml" >> $GITHUB_OUTPUT
+          ISSUE_NUM="${{ github.event.issue.number }}"
+          if [ -n "$ISSUE_NUM" ]; then
+            curl -s -H "Authorization: token $GITHUB_TOKEN" \
+              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUM/comments" \
+              > /tmp/comments.json 2>/dev/null || echo '[]' > /tmp/comments.json
           else
-            echo "LANG=other" >> $GITHUB_OUTPUT
-            echo "BIN=unknown" >> $GITHUB_OUTPUT
-            echo "VERSION=0.0.1" >> $GITHUB_OUTPUT
-            echo "VF=" >> $GITHUB_OUTPUT
+            echo '[]' > /tmp/comments.json
           fi
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
 
-  build:
-    if: github.event_name != 'issue_comment' && github.event_name != 'pull_request_review_comment'
-    needs: [detect]
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
-    outputs:
-      ARTIFACT: ${{ steps.do_build.outputs.ARTIFACT }}
-      SUCCESS: ${{ steps.do_build.outputs.SUCCESS }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          token: ${{ github.token }}
-      - name: Build and test
-        id: do_build
+      - name: Generate opencode prompt
+        run: .forgejo/scripts/build-prompt.sh
+
+      - name: Run opencode
         run: |
           set -euo pipefail
-          git config --global user.email "$BOT_EMAIL"
-          git config --global user.name "$BOT_NAME"
-          LANG=${{ needs.detect.outputs.LANG }}
-          BIN=${{ needs.detect.outputs.BIN }}
-          SUCCESS=true
-          if [ "$LANG" = "rust" ]; then
-            cargo build --release 2>&1 | tee /tmp/build.log || SUCCESS=false
-            cargo test --release 2>&1 | tee /tmp/test.log || SUCCESS=false
-            echo "ARTIFACT=target/release/$BIN"
-          elif [ "$LANG" = "go" ]; then
-            go build ./... 2>&1 | tee /tmp/build.log || SUCCESS=false
-            go test ./... || SUCCESS=false
-            echo "ARTIFACT=dist/$BIN"
-          elif [ "$LANG" = "node" ]; then
-            npm ci 2>&1 | tee /tmp/build.log && npm test || SUCCESS=false
-            echo "ARTIFACT=dist/index.js"
-          elif [ "$LANG" = "python" ]; then
-            pip install -e . -q 2>&1 && python -m pytest || SUCCESS=false
-            echo "ARTIFACT=dist/"
-          else
-            echo "No build configured"
-            echo "ARTIFACT="
-          fi
-          echo "SUCCESS=$SUCCESS" >> $GITHUB_OUTPUT
-
-  release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [build]
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          token: ${{ github.token }}
-      - name: Create release
-        run: |
-          set -euo pipefail
-          git config --global user.email "$BOT_EMAIL"
-          git config --global user.name "$BOT_NAME"
-          BIN=${{ needs.build.outputs.ARTIFACT }}
-          VERSION=$(grep '^version = ' Cargo.toml | cut -d'"' -f2)
-          NEW_VERSION=$(echo "$VERSION" | awk -F. '{print $1"."$2"."$3+1}')
-          sed -i "s/^version = .*/version = \"$NEW_VERSION\"/" Cargo.toml
-          git add Cargo.toml
-          git commit -m "chore: bump version to $NEW_VERSION"
-          git tag "v$NEW_VERSION"
-          curl -s -X POST \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
-            -H "Authorization: token $GITHUB_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d "{\"tag_name\":\"v$NEW_VERSION\",\"name\":\"v$NEW_VERSION\",\"body\":\"Release v$NEW_VERSION\"}"
-
-  tidy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [release]
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          token: ${{ github.token }}
-      - name: Tidy
-        run: |
-          set -euo pipefail
-          git config --global user.email "$BOT_EMAIL"
-          git config --global user.name "$BOT_NAME"
-          echo "Tidy complete"
-
-  issue-pr:
-    if: github.event_name == 'issues' && (contains(github.event.issue.labels.*.name, 'bug') || contains(github.event.issue.labels.*.name, 'enhancement'))
-    needs: [build]
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          token: ${{ github.token }}
-      - name: Create issue fix PR
-        run: |
-          set -euo pipefail
-          git config --global user.email "$BOT_EMAIL"
-          git config --global user.name "$BOT_NAME"
-          ISSUE_NUM=${{ github.event.issue.number }}
-          git checkout -b "issue-$ISSUE_NUM" devops
-          opencode run "Fix issue #$ISSUE_NUM. Title: ${{ github.event.issue.title }}. Body: ${{ github.event.issue.body }}. After fixing, push and open a PR to devops."
-          git push -u origin "issue-$ISSUE_NUM"
-          curl -s -X POST \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
-            -H "Authorization: token $GITHUB_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d "{\"head\":\"issue-$ISSUE_NUM\",\"base\":\"devops\",\"title\":\"Fix #$ISSUE_NUM\",\"body\":\"Fixes #$ISSUE_NUM\"}"
-
-  devops-pr:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/devops' && contains(github.event.head_commit.message, '[issue]')
-    needs: [build]
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          token: ${{ github.token }}
-      - name: Create PR
-        run: |
-          set -euo pipefail
-          git config --global user.email "$BOT_EMAIL"
-          git config --global user.name "$BOT_NAME"
-          curl -s -X POST \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
-            -H "Authorization: token $GITHUB_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d "{\"head\":\"devops\",\"base\":\"main\",\"title\":\"Merge devops\",\"body\":\"Merge devops into main\"}"
-
-  devops-merge:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/devops' && !contains(github.event.head_commit.message, '[issue]')
-    needs: [build]
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          token: ${{ github.token }}
-      - name: Auto-merge devops to main
-        run: |
-          set -euo pipefail
-          git config --global user.email "$BOT_EMAIL"
-          git config --global user.name "$BOT_NAME"
-          git fetch origin main
-          git checkout main
-          git merge --no-ff origin/devops
-          GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" git push origin main
-
-  mention:
-    if: github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment'
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          token: ${{ github.token }}
-      - name: Handle mention
-        run: |
-          set -euo pipefail
-          git config --global user.email "$BOT_EMAIL"
-          git config --global user.name "$BOT_NAME"
-          if echo "${{ github.event.comment.body }}" | grep -q '@forgejo-actions'; then
-            ISSUE_NUM=${{ github.event.issue.number }}
-            opencode run "User mentioned @forgejo-actions in comment on issue #$ISSUE_NUM. Command: ${{ github.event.comment.body }}. Execute and reply with result."
-          fi
+          opencode run "$(cat /tmp/pipeline_prompt.md)"
