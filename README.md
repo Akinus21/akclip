@@ -110,3 +110,5 @@ cargo clippy -- -D warnings
 MIT
 # devops trigger
 # devops trigger 2
+# trigger pipeline
+>>>>>>> origin/main
