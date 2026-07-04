@@ -30,11 +30,10 @@ env:
   BREW_TAP_REPO:        ${{ vars.BREW_TAP_REPO || '' }}
   BREW_TAP_BRANCH:      ${{ vars.BREW_TAP_BRANCH || 'main' }}
   SOURCE_BIN_NAME:      ${{ vars.SOURCE_BIN_NAME || '' }}
-  OPENCODE_MODEL:       ${{ vars.OPENCODE_MODEL || '' }}
+  OPENCODE_MODEL:        ${{ vars.OPENCODE_MODEL || '' }}
   RUNNER_LABEL:         ${{ vars.RUNNER_LABEL || 'rust-ci' }}
   CONTAINER_IMAGE:      ${{ vars.CONTAINER_IMAGE || '' }}
-  SKIP_MARKER:          ${{ vars.SKIP_MARKER || '[release-bot-skip]' }}
-  PLATFORM:            ${{ vars.PLATFORM || 'forgejo' }}
+  PLATFORM:             ${{ vars.PLATFORM || 'forgejo' }}
 
 concurrency:
   group: pipeline-${{ github.ref }}
@@ -68,174 +67,23 @@ jobs:
             -H "Authorization: token $GITHUB_TOKEN" \
             -o /tmp/comments.json 2>/dev/null || echo '[]' > /tmp/comments.json
 
-      - name: Build prompt
-        env:
-          ISSUE_TITLE:  ${{ github.event.issue.title }}
-          ISSUE_BODY:   ${{ github.event.issue.body }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-          ISSUE_LABELS: ${{ join(github.event.issue.labels.*.name, ',') }}
-        run: |
-          set -euo pipefail
-          python3 - > /tmp/pipeline_prompt.md <<'PYEOF'
-import os, json
-
-is_issue = os.environ.get('ISSUE_NUMBER', '') != ''
-
-if is_issue:
-    title   = os.environ.get('ISSUE_TITLE', '')
-    body    = os.environ.get('ISSUE_BODY', '')
-    number  = os.environ.get('ISSUE_NUMBER', '0')
-    labels  = os.environ.get('ISSUE_LABELS', '')
-    try:
-        comments = json.load(open('/tmp/comments.json'))
-        comments_md = '\n'.join(
-            f'--- comment by {c.get("user",{}).get("login","unknown")} ---\n{c.get("body","")}'
-            for c in comments if c.get('body')
-        ) or '(no comments)'
-    except Exception:
-        comments_md = '(no comments)'
-    context = (
-        '# Issue Context\n\n'
-        f'**Issue #{number}**  |  **Labels:** {labels}\n\n'
-        f'**Title:** {title}\n\n'
-        f'**Body:**\n{body or "(empty)"}\n\n'
-        f'**Comments:**\n{comments_md}\n'
-    )
-else:
-    ref    = os.environ.get('GITHUB_REF', '')
-    sha    = os.environ.get('GITHUB_SHA', '')[:8]
-    msg    = os.environ.get('COMMIT_MESSAGE', '')
-    context = (
-        '# Push Context\n\n'
-        f'**Ref:** {ref}\n'
-        f'**Commit:** {sha}\n'
-        f'**Message:** {msg}\n'
-    )
-
-prompt = f"""# Pipeline Orchestration
-
-You are the CI/CD orchestrator. opencode does everything — detect language, build, test, AI-fix failures, release, bottles, formula-update, PRs, tidy. The workflow YAML is just a bootstrap.
-
-## Environment
-
-```
-GITHUB_SERVER_URL={os.environ.get('GITHUB_SERVER_URL','')}
-GITHUB_REPOSITORY={os.environ.get('GITHUB_REPOSITORY','')}
-BOT_NAME={os.environ.get('BOT_NAME','')}
-BOT_EMAIL={os.environ.get('BOT_EMAIL','')}
-MAIN_BRANCH={os.environ.get('MAIN_BRANCH','')}
-DEVOPS_BRANCH={os.environ.get('DEVOPS_BRANCH','')}
-ISSUE_BRANCH_PREFIX={os.environ.get('ISSUE_BRANCH_PREFIX','')}
-BREW_TAP_ENABLED={os.environ.get('BREW_TAP_ENABLED','')}
-BREW_TAP_REPO={os.environ.get('BREW_TAP_REPO','')}
-BREW_TAP_BRANCH={os.environ.get('BREW_TAP_BRANCH','')}
-SOURCE_BIN_NAME={os.environ.get('SOURCE_BIN_NAME','')}
-OPENCODE_MODEL={os.environ.get('OPENCODE_MODEL','')}
-SKIP_MARKER={os.environ.get('SKIP_MARKER','')}
-PLATFORM={os.environ.get('PLATFORM','')}
-```
-
-{context}
-
-## Execute
-
-### 1. Detect Language
-
-Check for `Cargo.toml` (rust), `go.mod` (go), `package.json` (node), `pyproject.toml`/`setup.py` (python). Set `LANG`, `BIN`, `VERSION`, `VF` as shell variables.
-
-### 2. Build + Test (with AI-fix on failure)
-
-Run build and save output to /tmp/build.log:
-- rust: `cargo build --release && cargo test --release`
-- go: `go build ./... && go test ./...`
-- node: `npm ci && npm test`
-- python: `pip install -e . -q && python -m pytest`
-- other: echo "No build configured"
-
-If build fails, run opencode to fix (up to 3 iterations):
-```
-opencode run "Fix the build error in /tmp/build.log. Read the source code, make the minimal fix, run the build again to confirm."
-```
-After each opencode fix, re-run build. If still failing after 3 attempts, exit 1.
-
-Commit each fix: `git add -A && git commit -m "fix(ci): AI build-fix iteration N [{SKIP_MARKER}]"`
-
-### 3. Branch-Specific Action
-
-**If issue with bug/enhancement label:**
-1. `git checkout -b issue-N devops`
-2. Implement the fix for the issue
-3. Verify build+test pass (use AI-fix loop if needed)
-4. `git push -u origin issue-N`
-5. Create PR to devops via API: `POST .../pulls` with `head=issue-N`, `base=devops`, body="Fixes #N"
-6. Exit 0
-
-**If push to main (no {SKIP_MARKER} in commit):**
-1. Bump version: PATCH+1 in version file (VF)
-2. `git add -A && git commit -m "chore: bump version to N [{SKIP_MARKER}]"`
-3. Build release artifact to dist/
-4. Generate release notes via opencode: ask opencode to write 3-5 bullet points from `git log --oneline -30` into /tmp/notes.txt
-5. Create release via API: `POST .../releases` with tag vN, body from /tmp/notes.txt
-6. Upload artifact to release
-7. If LANG is rust/go: build x86_64+arm64 bottles, pack as .tar.gz, upload
-8. If BREW_TAP_ENABLED=true: render Formula/ file with bottle shas, commit+push, sync to tap repo
-9. Run tidy (see step 4)
-
-**If push to devops (no {SKIP_MARKER}):**
-1. Build+test (must pass)
-2. Create PR to main via API
-3. Run tidy
-
-### 4. Tidy
-
-- Delete orphaned issue branches whose issues are closed (API: DELETE .../branches/name)
-- Mark bug/enhancement issues stale if no activity in 30 days
-
-## Git
-
-```
-GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no"
-git config user.name "$BOT_NAME"
-git config user.email "$BOT_EMAIL"
-```
-
-## API
-
-Base: `$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY`
-Use `github.token` for in-repo ops. For homebrew tap: `TAP_TOKEN` env var.
-
-## Artifact Paths
-
-- rust: `target/release/$BIN`
-- go: `dist/$BIN`
-- node: `dist/index.js`
-- python: find `dist/*.whl` or `dist/*.tar.gz`
-
-## Bottle Layout
-
-```
-$BOTTLE_NAME/$VERSION/bin/$BIN
-```
-Tar: `tar czf /tmp/$NAME-$VERSION.$ARCH.bottle.tar.gz $BOTTLE_NAME`
-
-## Exit
-
-- Success: exit 0
-- Unrecoverable / AI-fix exhausted: exit 1
-"""
-with open('/tmp/pipeline_prompt.md', 'w') as f:
-    f.write(prompt)
-PYEOF
-
       - name: Build commit message env
         run: |
           set -euo pipefail
-          COMMIT_MSG=$(git log -1 --format='%s' HEAD 2>/dev/null || echo "")
-          echo "COMMIT_MESSAGE=$COMMIT_MSG" >> "$GITHUB_ENV"
+          echo "COMMIT_MESSAGE=$(git log -1 --format='%s' HEAD 2>/dev/null || echo '')" >> "$GITHUB_ENV"
+
+      - name: Build prompt
+        env:
+          ISSUE_TITLE:   ${{ github.event.issue.title }}
+          ISSUE_BODY:    ${{ github.event.issue.body }}
+          ISSUE_NUMBER:  ${{ github.event.issue.number }}
+          ISSUE_LABELS:  ${{ join(github.event.issue.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          export ISSUE_TITLE ISSUE_BODY ISSUE_NUMBER ISSUE_LABELS
+          .forgejo/scripts/build-prompt.sh
 
       - name: Run opencode orchestrator
-        env:
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -euo pipefail
           MODEL_ARG=""
