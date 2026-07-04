@@ -2,16 +2,26 @@ name: Pipeline
 
 on:
   push:
-    branches: [main, devops, "issue-*"]
-  issues:
-    types: [opened, labeled]
+    branches: [main]
 
 jobs:
-  test:
-    runs-on: rust-ci
-    steps:
-      - uses: actions/checkout@v4
-      - name: Hello
-        run: echo "Hello from akclip pipeline"
-      - name: Check opencode
-        run: command -v opencode && echo "opencode found" || echo "opencode NOT found"
+  detect:
+    uses: akinus/devops-pipeline/.forgejo/workflows/detect.yml@main
+    with:
+      binary_name: akclip
+      github_server_url: ${{ github.server_url }}
+      github_repository: ${{ github.repository }}
+      bot_name: devops-bot
+      bot_email: devops-bot@akinus21.com
+      main_branch: main
+      devops_branch: devops
+      brew_tap_enabled: 'false'
+      brew_tap_repo: ''
+      brew_tap_branch: main
+      source_bin_name: akclip
+      platform: forgejo
+      runner_label: rust-ci
+      container_image: ''
+    secrets:
+      github_token: ${{ github.token }}
+      tap_token: ''
