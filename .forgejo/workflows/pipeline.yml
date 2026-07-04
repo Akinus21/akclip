@@ -6,7 +6,7 @@ on:
 
 jobs:
   detect:
-    uses: akinus/devops-pipeline/.forgejo/workflows/detect.yml@main
+    uses: ./detect.yml
     with:
       binary_name: akclip
       github_server_url: ${{ github.server_url }}
