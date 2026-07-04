@@ -108,4 +108,7 @@ cargo clippy -- -D warnings
 ## License
 
 MIT
+# devops trigger
+# devops trigger 2
 # trigger pipeline
+>>>>>>> origin/main
