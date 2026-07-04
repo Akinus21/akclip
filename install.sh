@@ -9,7 +9,7 @@
 # What it does:
 #   1. Resolves the target (existing path or clones a git URL).
 #   2. Creates a `devops` branch off the default branch if missing.
-#   3. Copies .forgejo/workflows/level{1,2,3}-*.yml
+#   3. Copies .forgejo/workflows/ and .forgejo/scripts/
 #      into the target repo.
 #   4. Optionally writes a Formula/<name>.rb stub.
 #   5. Commits + pushes the changes.
@@ -26,6 +26,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKFLOW_SRC="$SCRIPT_DIR/.forgejo/workflows"
+WORKFLOW_DIR=".forgejo/workflows"
 
 DEV_BRANCH="${DEV_BRANCH:-devops}"
 MAIN_BRANCH="${MAIN_BRANCH:-main}"
@@ -34,6 +35,25 @@ BOT_NAME="${BOT_NAME:-devops-bot}"
 BOT_EMAIL="${BOT_EMAIL:-devops-bot@akinus21.com}"
 REMOTE="${REMOTE:-origin}"
 WITH_FORMULA="${WITH_FORMULA:-0}"
+TARGET="$1"
+
+# Detect platform from the target URL.
+# github.com → GitHub Actions (stock runner + custom container)
+# everything else → Forgejo Actions (self-hosted rust-ci runner)
+PLATFORM="${PLATFORM:-}"
+RUNNER_LABEL="${RUNNER_LABEL:-}"
+if [ -z "$PLATFORM" ]; then
+  case "$TARGET" in
+    *github.com*|*github.com:*)
+      PLATFORM=github
+      RUNNER_LABEL="${RUNNER_LABEL:-ubuntu-latest}"
+      ;;
+    *)
+      PLATFORM=forgejo
+      RUNNER_LABEL="${RUNNER_LABEL:-rust-ci}"
+      ;;
+  esac
+fi
 
 # ---------- arg parsing ----------
 if [ $# -lt 1 ]; then
@@ -51,7 +71,6 @@ EOF
   exit 2
 fi
 
-TARGET="$1"
 WORKDIR=""
 
 if [[ "$TARGET" =~ ^(https?|git|ssh):// ]] || [[ "$TARGET" =~ ^git@ ]]; then
@@ -108,22 +127,35 @@ fi
 git checkout "$DEV_BRANCH" 2>/dev/null || git checkout -b "$DEV_BRANCH"
 
 # ---------- copy workflow files ----------
-mkdir -p .forgejo/workflows
-for f in level0-sync.yml level1-main.yml level2-devops.yml level3-issues.yml; do
-  cp "$WORKFLOW_SRC/$f" ".forgejo/workflows/$f"
-  echo "Copied .forgejo/workflows/$f"
+mkdir -p "$WORKFLOW_DIR"
+for f in level0-sync.yml level-pipeline.yml; do
+  cp "$WORKFLOW_SRC/$f" "$WORKFLOW_DIR/$f"
+  echo "Copied $WORKFLOW_DIR/$f"
 done
+if [ -f "$SCRIPT_DIR/.forgejo/scripts/build-prompt.sh" ]; then
+  mkdir -p "$WORKFLOW_DIR/scripts"
+  cp "$SCRIPT_DIR/.forgejo/scripts/build-prompt.sh" "$WORKFLOW_DIR/scripts/build-prompt.sh"
+  chmod +x "$WORKFLOW_DIR/scripts/build-prompt.sh"
+  echo "Copied $WORKFLOW_DIR/scripts/build-prompt.sh"
+fi
+
+# ---------- copy AGENTS.md (opencode orchestration instructions) ----------
+if [ -f "$SCRIPT_DIR/AGENTS.md" ]; then
+  cp "$SCRIPT_DIR/AGENTS.md" "$WORKDIR/AGENTS.md"
+  echo "Copied AGENTS.md"
+else
+  echo "WARNING: AGENTS.md not found in $SCRIPT_DIR, skipping"
+fi
 
 # ---------- template branch names ----------
 # The workflows ship with literal branch names (Forgejo Actions'
 # YAML parser doesn't accept template expressions in on.push.branches).
 # Replace them here so the install honours env overrides.
 ISSUE_PREFIX_RE=$(printf '%s' "$ISSUE_BRANCH_PREFIX" | sed 's/[][\\.^$*]/\\&/g')
-sed -i "s|branches: \\['{{ MAIN_BRANCH }}'\\]|branches: [$MAIN_BRANCH]|" .forgejo/workflows/level0-sync.yml
-sed -i "s|branches: \\[main\\] *#.*|branches: [$MAIN_BRANCH]|" .forgejo/workflows/level1-main.yml
-sed -i "s|branches: \\[devops\\] *#.*|branches: [$DEV_BRANCH]|" .forgejo/workflows/level2-devops.yml
-sed -i "s|branches: \\[issue-\\*\\] *#.*|branches: [${ISSUE_PREFIX_RE}*]|" .forgejo/workflows/level3-issues.yml
-echo "Templated branch names: main=$MAIN_BRANCH devops=$DEV_BRANCH issue-prefix=$ISSUE_BRANCH_PREFIX"
+sed -i "s|branches: \[main\] *#.*|branches: [$MAIN_BRANCH]|" "$WORKFLOW_DIR/level-pipeline.yml"
+sed -i "s|branches: \[devops\] *#.*|branches: [$DEV_BRANCH]|" "$WORKFLOW_DIR/level-pipeline.yml"
+sed -i "s|branches: \[\"issue-\\*\"\] *#.*|branches: ['${ISSUE_PREFIX_RE}*']|" "$WORKFLOW_DIR/level-pipeline.yml"
+echo "Templated branch names: main=$MAIN_BRANCH devops=$DEV_BRANCH issue-prefix=$ISSUE_BRANCH_PREFIX platform=$PLATFORM runner=$RUNNER_LABEL"
 
 # ---------- optional Formula stub ----------
 REPO_NAME=$(basename "$(git rev-parse --show-toplevel)" .git 2>/dev/null \
@@ -157,16 +189,37 @@ git add -A
 if git diff --staged --quiet; then
   echo "No changes to commit (workflows already present and identical)."
 else
-git commit -m "ci: install 3-level pipeline workflows"
+git commit -m "ci: install unified pipeline"
 git push "$REMOTE" "$DEV_BRANCH" >/dev/null 2>&1 || echo "  (push skipped - no remote)"
 fi
 
 echo
 echo "=== Installed ==="
-echo "  Workflows: .forgejo/workflows/{level1-main,level2-devops,level3-issues}.yml"
+echo "  Workflows: .forgejo/workflows/{level0-sync,level-pipeline}.yml"
+echo "  Scripts: .forgejo/scripts/build-prompt.sh"
+echo "  AGENTS.md: AGENTS.md (opencode orchestration spec)"
+echo "  Platform: $PLATFORM"
+echo "  Runner: $RUNNER_LABEL"
 echo "  Dev branch: $DEV_BRANCH"
 echo "  Default branch: $DEFAULT_BRANCH"
 echo
+if [ "$PLATFORM" = "github" ]; then
+echo "Next steps:"
+echo "  1. In your GitHub repo UI, add the secret TAP_TOKEN (Settings -> Actions -> Secrets)."
+echo "     TAP_TOKEN is a personal API token with 'write:repository' scope."
+echo "     It is ONLY used to push the rendered formula to an EXTERNAL homebrew tap repo."
+echo "     In-repo operations (releases, PRs, branch deletion) use github.token directly."
+echo "     If you don't distribute via homebrew, you can skip TAP_TOKEN entirely."
+echo "  2. (Optional) Set repo variables under Settings -> Actions -> Variables:"
+echo "       OPENCODE_MODEL   - optional override for 'opencode run --model'"
+echo "       BREW_TAP_ENABLED - 'true' to enable formula + bottle updates"
+echo "       BREW_TAP_REPO    - owner/name of your Homebrew tap"
+echo "       RUNNER_LABEL     - override runner label if needed"
+echo "  3. For GitHub: register a self-hosted runner with label '$RUNNER_LABEL'"
+echo "     pointing at your GHCR image (ghcr.io/akinus21/rust-ci:latest)."
+echo "     Alternatively change RUNNER_LABEL to 'ubuntu-latest' to use stock runner."
+echo "  4. Push to $DEV_BRANCH to trigger the pipeline."
+else
 echo "Next steps:"
 echo "  1. In your Forgejo repo UI, add the secret TAP_TOKEN (Settings -> Actions -> Secrets)."
 echo "     TAP_TOKEN is a personal API token with 'write:repository' scope."
@@ -176,18 +229,17 @@ echo "     auto-token via \${{ github.token }} - no extra secret required for th
 echo "     If you don't use a homebrew tap, you can skip TAP_TOKEN entirely."
 echo "  2. (Optional) Set repo variables under Settings -> Actions -> Variables:"
 echo "       OPENCODE_MODEL   - optional override for 'opencode run --model'"
-echo "                          (e.g. ollama-cloud/minimax-m3). Empty = runner default."
 echo "       BREW_TAP_ENABLED - 'true' to enable formula + bottle updates"
 echo "       BREW_TAP_REPO    - owner/name of your Homebrew tap (e.g. you/homebrew-forge)"
-echo "       MAIN_BRANCH / ISSUE_BRANCH_PREFIX - only set if your branch names differ"
-echo "  3. Push to $DEV_BRANCH (or open a PR to $DEFAULT_BRANCH) to trigger the pipeline."
-echo "     Open a bug/enhancement issue to trigger the level3 auto-fix path."
-echo "  4. RUNNER REQUIREMENTS (set on the Forgejo runner host, not in the repo):"
+echo "       RUNNER_LABEL     - override runner label if needed (default: rust-ci)"
+echo "  3. RUNNER REQUIREMENTS (set on the Forgejo runner host, not in the repo):"
 echo "     - 'opencode' CLI on PATH (e.g. /var/home/<runner-user>/.opencode/bin/opencode)"
 echo "     - 'opencode' configured with at least one provider/model"
 echo "     - 'forgejo-actions' auto-token enabled (so \${{ github.token }} resolves)"
 echo "     - 'jq' installed (used by triage / skip-notify jobs)"
 echo "     - The runner must have a 'rust-ci' label registered pointing at"
 echo "       ghcr.io/akinus21/rust-ci:latest (or your equivalent job image with"
-echo "       rustc, cargo, opencode, jq pre-installed). The pipeline uses"
-echo "       'runs-on: rust-ci' for that reason."
+echo "       rustc, cargo, opencode, jq pre-installed)."
+fi
+echo "  5. Push to $DEV_BRANCH (or open a PR to $DEFAULT_BRANCH) to trigger the pipeline."
+echo "     Open a bug/enhancement issue to trigger the auto-fix path."
