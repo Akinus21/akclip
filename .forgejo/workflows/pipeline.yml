@@ -136,7 +136,11 @@ jobs:
           NEW_VERSION=$(echo "$VERSION" | awk -F. '{print $1"."$2"."$3+1}')
           sed -i "s/^version = .*/version = \"$NEW_VERSION\"/" Cargo.toml
           git add Cargo.toml
+          - name: Configure git identity
+            run: git config user.name "devops-bot" && git config user.email "devops-bot@akinus21.com"
           git commit -m "chore: bump version to $NEW_VERSION"
+          - name: Configure git identity
+            run: git config user.name "devops-bot" && git config user.email "devops-bot@akinus21.com"
           git tag "v$NEW_VERSION"
           # Create release via API
           curl -s -X POST \
@@ -182,8 +186,12 @@ jobs:
         run: |
           set -euo pipefail
           ISSUE_NUM=${{ github.event.issue.number }}
+          - name: Configure git identity
+            run: git config user.name "devops-bot" && git config user.email "devops-bot@akinus21.com"
           git checkout -b "issue-$ISSUE_NUM" devops
           opencode run "Implement the fix for issue #$ISSUE_NUM. The issue title is: ${{ github.event.issue.title }}. The body is: ${{ github.event.issue.body }}. After fixing, push the branch and open a PR to devops."
+          - name: Configure git identity
+            run: git config user.name "devops-bot" && git config user.email "devops-bot@akinus21.com"
           git push -u origin "issue-$ISSUE_NUM"
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/pulls" \
@@ -224,8 +232,14 @@ jobs:
         run: |
           set -euo pipefail
           git fetch origin main
+          - name: Configure git identity
+            run: git config user.name "devops-bot" && git config user.email "devops-bot@akinus21.com"
           git checkout main
+          - name: Configure git identity
+            run: git config user.name "devops-bot" && git config user.email "devops-bot@akinus21.com"
           git merge --no-ff origin/devops
+          - name: Configure git identity
+            run: git config user.name "devops-bot" && git config user.email "devops-bot@akinus21.com"
           GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no" git push origin main
 
   mention:
