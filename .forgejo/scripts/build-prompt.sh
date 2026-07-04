@@ -99,20 +99,30 @@ Commit each fix: `git add -A && git commit -m "fix(ci): AI build-fix iteration N
 6. Exit 0
 
 **If push to main:**
-1. Bump version: PATCH+1 in version file (VF)
-2. `git add -A && git commit -m "chore: bump version to N"`
-3. Build release artifact to dist/
-4. Generate release notes via opencode: ask opencode to write 3-5 bullet points from `git log --oneline -30` into /tmp/notes.txt
-5. Create release via API: `POST .../releases` with tag vN, body from /tmp/notes.txt
-6. Upload artifact to release
-7. If LANG is rust/go: build x86_64+arm64 bottles, pack as .tar.gz, upload
-8. If BREW_TAP_ENABLED=true: render Formula/ file with bottle shas, commit+push, sync to tap repo
-9. Run tidy (see step 4)
+1. If commit message contains `[issue]` tag: skip issue-fix PR creation (this commit came from an issue fix, proceed directly)
+2. Bump version: PATCH+1 in version file (VF)
+3. `git add -A && git commit -m "chore: bump version to N"`
+4. Build release artifact to dist/
+5. Generate release notes via opencode: ask opencode to write 3-5 bullet points from `git log --oneline -30` into /tmp/notes.txt
+6. Create release via API: `POST .../releases` with tag vN, body from /tmp/notes.txt
+7. Upload artifact to release
+8. If LANG is rust/go: build x86_64+arm64 bottles, pack as .tar.gz, upload
+9. If BREW_TAP_ENABLED=true: render Formula/ file with bottle shas, commit+push, sync to tap repo
+10. Run tidy (see step 4)
 
-**If push to devops:**
+**If push to devops WITH `[issue]` in commit message:**
 1. Build+test (must pass)
-2. Create PR to main via API
+2. Create PR to main via API (human review needed)
 3. Run tidy
+4. Exit 0
+
+**If push to devops WITHOUT `[issue]` (trusted direct push):**
+1. Build+test (must pass)
+2. Fetch latest main
+3. Merge devops into main: `git checkout main && git merge --no-ff origin/devops && git push origin main`
+4. The main pipeline will fire automatically and run release/bottles/formula/tidy
+5. Run tidy
+6. Exit 0
 
 ### 4. Tidy
 
