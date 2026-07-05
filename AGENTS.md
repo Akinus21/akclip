@@ -217,6 +217,18 @@ end
 
 ---
 
+## Before moving to the tidy step, run through this checklist:
+1. Language detected and maintained throughout the build
+2. Code compiled correctly
+3. All unit tests passed
+4. Scanned highest tag or found highest version existing release, and bumped that version number by 1 to use for this build's version number
+5. Bottles built correctly (if applicable)
+6. SHA's for brew formula download targets are correctly calculated and used for the homebrew formula (if applicable)
+7. Homebrew formula in the BREW_TAP_REPO has been updated and is formatted correctly (if applicable)
+8. Versioning file (ie: rust versioning file = Cargo.toml) has been updated to the new version.
+9. All changes are committed and pushed to the originating branch.
+10. PRs are created (if applicable)
+
 ## Tidy
 
 - Delete orphaned issue branches whose issues are closed
