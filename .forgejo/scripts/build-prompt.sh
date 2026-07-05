@@ -64,26 +64,23 @@ cat > /tmp/pipeline_prompt.md <<'PROMPT_EOF'
 You are the CI/CD orchestrator. opencode does everything — detect language, build, test, AI-fix failures, release, bottles, formula-update, PRs, tidy. The workflow YAML is just a thin bootstrap that runs this script.
 
 ## Environment
-
-```
-GITHUB_SERVER_URL=__GITHUB_SERVER_URL__
-GITHUB_REPOSITORY=__GITHUB_REPOSITORY__
-BOT_NAME=__BOT_NAME__
-BOT_EMAIL=__BOT_EMAIL__
-MAIN_BRANCH=__MAIN_BRANCH__
-DEVOPS_BRANCH=__DEVOPS_BRANCH__
-ISSUE_BRANCH_PREFIX=__ISSUE_BRANCH_PREFIX__
-BREW_TAP_ENABLED=__BREW_TAP_ENABLED__
-BREW_TAP_REPO=__BREW_TAP_REPO__
-BREW_TAP_BRANCH=__BREW_TAP_BRANCH__
-SOURCE_BIN_NAME=__SOURCE_BIN_NAME__
-OPENCODE_MODEL=__OPENCODE_MODEL__
-PLATFORM=__PLATFORM__
+GITHUB_SERVER_URL=GITHUB_SERVER_URL
+GITHUB_REPOSITORY=GITHUB_REPOSITORY
+BOT_NAME=BOT_NAME
+BOT_EMAIL=BOT_EMAIL
+MAIN_BRANCH=MAIN_BRANCH
+DEVOPS_BRANCH=DEVOPS_BRANCH
+ISSUE_BRANCH_PREFIX=ISSUE_BRANCH_PREFIX
+BREW_TAP_ENABLED=BREW_TAP_ENABLED
+BREW_TAP_REPO=BREW_TAP_REPO
+BREW_TAP_BRANCH=BREW_TAP_BRANCH
+SOURCE_BIN_NAME=SOURCE_BIN_NAME
+OPENCODE_MODEL=OPENCODE_MODEL
+PLATFORM=PLATFORM
 LANG=<detect this>
 BIN=<detect this>
 VERSION=<detect this>
 VF=<detect this>
-```
 
 __CONTEXT__
 
@@ -91,7 +88,6 @@ __CONTEXT__
 
 ```bash
 git config --global user.email "$BOT_EMAIL"
-git config --global user.email "$BOT_NAME"  # NOTE: user.name and user.email are separate
 git config --global user.name "$BOT_NAME"
 ```
 
@@ -119,6 +115,17 @@ AGENTS.md may contain:
 - Override instructions for any step below
 
 If AGENTS.md exists and contains instructions, FOLLOW THEM. They take precedence over the generic instructions below.
+
+## Never Substitute Placeholder Values
+
+Never write a plausible-looking placeholder — a release ID, an asset ID, a
+UUID, a made-up string — into any file when the real computed value isn't
+available yet. This applies especially to checksums, hashes, and version
+strings. If a required value can't be computed at the point it's needed,
+stop and report the error rather than filling in something that merely
+looks correct. A wrong-shaped value (e.g. a UUID where a sha256 is expected)
+is worse than no value, because it fails silently until a consumer
+(like Homebrew) tries to use it.
 
 ## Detect Language
 
@@ -171,9 +178,7 @@ git add -A && git commit -m "fix(ci): AI build-fix iteration N"
 
 1. `git checkout -b issue-$ISSUE_NUMBER devops`
 2. Run opencode to implement the fix:
-```
 opencode run "Implement a fix for issue #ISSUE_NUMBER. Title: $ISSUE_TITLE. Body: $ISSUE_BODY. After fixing, push the branch and open a PR to the devops branch."
-```
 3. Re-run build+test to verify
 4. `git push -u origin issue-$ISSUE_NUMBER`
 5. Create PR via API:
@@ -347,10 +352,17 @@ tar czf /tmp/$BOTTLE_NAME-$VERSION.x86_64.bottle.tar.gz -C /tmp/bottles/$BOTTLE_
 tar czf /tmp/$BOTTLE_NAME-$VERSION.arm64.bottle.tar.gz -C /tmp/bottles/$BOTTLE_NAME/$VERSION .
 ```
 
-5. Calculate shasums:
+5. Calculate shasums and CAPTURE them into variables — do not just print
+   them and move on, they must be used in the Homebrew Formula step below:
 ```bash
-shasum -a 256 /tmp/$BOTTLE_NAME-$VERSION.*.bottle.tar.gz
+X86_64_SHA=$(shasum -a 256 /tmp/$BOTTLE_NAME-$VERSION.x86_64.bottle.tar.gz | cut -d' ' -f1)
+ARM64_SHA=$(shasum -a 256 /tmp/$BOTTLE_NAME-$VERSION.arm64.bottle.tar.gz | cut -d' ' -f1)
+echo "x86_64 sha256: $X86_64_SHA"
+echo "arm64 sha256: $ARM64_SHA"
 ```
+Each must be exactly 64 lowercase hex characters. If either fails that
+check, stop and report the error rather than proceeding to the formula
+update with a bad value.
 
 6. Upload bottles to release (use same upload URL as artifact):
 ```bash
@@ -375,18 +387,38 @@ git config user.email "$BOT_EMAIL"
 git config user.name "$BOT_NAME"
 ```
 
-2. Update Formula/ file with new version and bottle shas:
+2. Update the formula file with the new version and the REAL bottle shasums
+   computed in the Bottle Building step ($X86_64_SHA, $ARM64_SHA — never a
+   release ID, asset ID, UUID, or any other placeholder). A bottle sha256
+   field must always be 64 lowercase hex characters with no dashes:
+
 ```bash
 FORMULA_PATH=$(ls Formula/*.rb | head -1)
-if [ -f "$FORMULA_PATH" ]; then
-  # Update version
-  sed -i "s/version \".*\"/version \"$VERSION\"/" "$FORMULA_PATH"
-  # Update bottle shas (replace the sha lines)
-  # The exact replacement depends on the Formula format
-fi
+
+# Update version
+sed -i "s/^  version \".*\"/  version \"$VERSION\"/" "$FORMULA_PATH"
+
+# Update source url + top-level sha256 (the source tarball's own hash,
+# not a bottle hash)
+sed -i "s|^  url \".*\"|  url \"https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION\"|" "$FORMULA_PATH"
+SOURCE_SHA=$(curl -sL "https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION" | shasum -a 256 | cut -d' ' -f1)
+sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
+
+# Update bottle shas — inspect the formula's actual whitespace/format
+# before assuming this pattern matches verbatim; adjust spacing if needed
+sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"$X86_64_SHA\"/" "$FORMULA_PATH"
+sed -i "s/arm64_linux:\s*\"[^\"]*\"/arm64_linux:  \"$ARM64_SHA\"/" "$FORMULA_PATH"
 ```
 
-3. Commit and push:
+3. Verify before committing — every sha256 field in the formula must match
+   64 lowercase hex characters:
+```bash
+grep -oP 'sha256[^"]*"[^"]*"' "$FORMULA_PATH"
+# Manually confirm each captured hash is 64 hex chars before proceeding.
+# If any is wrong-shaped, stop rather than pushing a broken formula.
+```
+
+4. Commit and push:
 ```bash
 git add Formula/
 git commit -m "Update $BIN to v$VERSION"
