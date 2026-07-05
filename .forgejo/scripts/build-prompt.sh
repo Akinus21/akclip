@@ -348,8 +348,8 @@ cp dist/$BIN /tmp/bottles/$BOTTLE_NAME/$VERSION/bin/
 
 4. Pack bottles:
 ```bash
-tar czf /tmp/$BOTTLE_NAME-$VERSION.x86_64.bottle.tar.gz -C /tmp/bottles/$BOTTLE_NAME/$VERSION .
-tar czf /tmp/$BOTTLE_NAME-$VERSION.arm64.bottle.tar.gz -C /tmp/bottles/$BOTTLE_NAME/$VERSION .
+tar czf /tmp/$BOTTLE_NAME-$VERSION.x86_64.bottle.tar.gz -C /tmp/bottles $BOTTLE_NAME/$VERSION
+tar czf /tmp/$BOTTLE_NAME-$VERSION.arm64.bottle.tar.gz -C /tmp/bottles $BOTTLE_NAME/$VERSION
 ```
 
 5. Calculate shasums and CAPTURE them into variables — do not just print
