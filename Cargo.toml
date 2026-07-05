@@ -18,4 +18,5 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# Test trigger
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
