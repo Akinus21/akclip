@@ -33,6 +33,13 @@ Set these variables based on what files exist:
 
 ---
 
+## Stay within the detected language
+
+Once LANG is detected in Step 2, do not attempt build commands for other
+languages as a fallback (e.g. do not try `go build` on a Rust project).
+If a build step fails for the detected language, troubleshoot within that
+language's toolchain — don't guess across languages.
+
 ## Step 3: Build + Test
 
 Run the appropriate command:
@@ -65,21 +72,22 @@ something that merely looks correct.
 
 ### Push to main
 1. If commit has `[issue]` tag: skip to tidy (came from issue fix)
-2. **Bump version by exactly 1** (e.g. 0.0.92 → 0.0.93):
+2. **BEFORE BUMPING VERSION** find the highest numbered tag that already exists. You will increment that number by 1, and that becomes the new version. Use that version number anywhere a new version must be recorded. 
+3. **Bump version by exactly 1** (e.g. 0.0.92 → 0.0.93):
    - Read current version from VF
    - Parse MAJOR.MINOR.PATCH
    - NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
    - Update VF with new version
    - `git add -A && git commit -m "chore: bump version to $NEW_VERSION"`
    - `git tag "v$NEW_VERSION"`
-3. Build release artifact
-4. `git log --oneline -30 > /tmp/notes.txt`
-5. Create release via API (tag vN, body from notes.txt)
-6. Upload artifact to release
-7. If rust/go AND BREW_TAP_ENABLED=true: build bottles (x86_64 + arm64), pack, shasum, upload
-8. If BREW_TAP_ENABLED=true: update Formula/ with new version + shas, push to tap repo
-9. Run tidy
-10. Exit 0
+4. Build release artifact
+5. `git log --oneline -30 > /tmp/notes.txt`
+6. Create release via API (tag vN, body from notes.txt)
+7. Upload artifact to release
+8. If rust/go AND BREW_TAP_ENABLED=true: build bottles (x86_64 + arm64), pack, shasum, upload
+9. If BREW_TAP_ENABLED=true: update Formula/ with new version + shas, push to tap repo
+10. Run tidy
+11. Exit 0
 
 ### Push to devops with `[issue]`
 1. Build+test must pass
