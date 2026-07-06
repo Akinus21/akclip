@@ -60,31 +60,67 @@ jobs:
       - name: Build OpenCode prompt
         run: .forgejo/scripts/build-prompt.sh
 
-      - name: Create OpenCode session
-        id: create-session
+      - name: Resolve OpenCode session
+        id: resolve-session
         run: |
           set -x
           BASE="${{ env.OPENCODE_BASE_URL }}"
           AUTH="$OPENCODE_USER:$OPENCODE_SERVER_PASSWORD"
-          
-          SESSION_JSON=$(curl -s -u "$AUTH" -X POST "$BASE/session" \
-            -H 'Content-Type: application/json' \
-            -d '{"title":"Forgejo Pipeline: ${{ github.repository }}"}')
-          
-          SESSION_ID=$(echo "$SESSION_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
-          SESSION_SLUG=$(echo "$SESSION_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['slug'])")
-          
-          echo "session_id=$SESSION_ID" >> $GITHUB_OUTPUT
-          echo "session_slug=$SESSION_SLUG" >> $GITHUB_OUTPUT
-          echo "Created session: $SESSION_ID (slug: $SESSION_SLUG)"
+
+          # Build a session slug from the current context (branch, PR, or issue)
+          if [ "${{ github.event_name }}" = "pull_request_review_comment" ] ||
+             [ "${{ github.event_name }}" = "issue_comment" ]; then
+            SESSION_SLUG="pr-${{ github.event.pull_request.number }}"
+          elif [ "${{ github.event_name }}" = "issues" ]; then
+            SESSION_SLUG="issue-${{ github.event.issue.number }}"
+          else
+            SESSION_SLUG="branch-${{ github.ref_name }}"
+          fi
+          echo "Looking for existing session with slug: $SESSION_SLUG"
+
+          # List all sessions and try to find a matching one
+          SESSION_JSON=$(curl -s -u "$AUTH" "$BASE/session")
+          echo "Sessions list response: $SESSION_JSON"
+
+          SESSION_ID=$(echo "$SESSION_JSON" | python3 -c "
+import sys, json
+sessions = json.load(sys.stdin)
+for s in sessions:
+    if s.get('slug') == '$SESSION_SLUG':
+        print(s['id'])
+        break
+" 2>/dev/null || echo "")
+
+          if [ -n "$SESSION_ID" ]; then
+            echo "Found existing session: $SESSION_ID"
+            echo "session_id=$SESSION_ID" >> $GITHUB_OUTPUT
+            echo "session_slug=$SESSION_SLUG" >> $GITHUB_OUTPUT
+            echo "session_mode=existing" >> $GITHUB_OUTPUT
+          else
+            echo "No existing session found, creating new one..."
+            SESSION_JSON=$(curl -s -u "$AUTH" -X POST "$BASE/session" \
+              -H 'Content-Type: application/json' \
+              -d "{\"title\":\"Forgejo Pipeline: $SESSION_SLUG\"}")
+
+            SESSION_ID=$(echo "$SESSION_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+            SESSION_SLUG=$(echo "$SESSION_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['slug'])")
+
+            echo "Created session: $SESSION_ID (slug: $SESSION_SLUG)"
+            echo "session_id=$SESSION_ID" >> $GITHUB_OUTPUT
+            echo "session_slug=$SESSION_SLUG" >> $GITHUB_OUTPUT
+            echo "session_mode=new" >> $GITHUB_OUTPUT
+          fi
 
       - name: Send prompt to agent
         run: |
           set -x
           BASE="${{ env.OPENCODE_BASE_URL }}"
           AUTH="$OPENCODE_USER:$OPENCODE_SERVER_PASSWORD"
-          SESSION_ID="${{ steps.create-session.outputs.session_id }}"
-          
+          SESSION_ID="${{ steps.resolve-session.outputs.session_id }}"
+          MODE="${{ steps.resolve-session.outputs.session_mode }}"
+
+          echo "Sending to session $SESSION_ID (mode: $MODE)"
+
           # Safely encode the prompt as JSON using Python to avoid shell
           # escaping issues with large multi-line content
           python3 -c "
@@ -94,19 +130,18 @@ jobs:
           with open('/tmp/message_payload.json', 'w') as f:
               json.dump({'parts': [{'type': 'text', 'text': prompt}]}, f)
           "
-          
-          echo "Sending prompt to session $SESSION_ID..."
+
           RESPONSE=$(curl -s -u "$AUTH" -X POST \
             "$BASE/session/$SESSION_ID/message" \
             -H 'Content-Type: application/json' \
             -d @/tmp/message_payload.json)
           echo "Agent response: $RESPONSE"
-          
+
           if [ -z "$RESPONSE" ]; then
             echo "ERROR: Empty response from agent"
             exit 1
           fi
-          
+
           echo "$RESPONSE" > /tmp/agent_response.json
 
       - name: Stream response (SSE)
@@ -114,14 +149,14 @@ jobs:
           set -x
           BASE="${{ env.OPENCODE_BASE_URL }}"
           AUTH="$OPENCODE_USER:$OPENCODE_SERVER_PASSWORD"
-          SESSION_ID="${{ steps.create-session.outputs.session_id }}"
+          SESSION_ID="${{ steps.resolve-session.outputs.session_id }}"
           SSE_FILE="/tmp/oc_sse_response.txt"
-          
+
           echo "Starting SSE stream for session $SESSION_ID..."
           timeout 600 curl -s -N -u "$AUTH" \
             "$BASE/session/$SESSION_ID/event?stream=true" \
             -o "$SSE_FILE"
-          
+
           echo "--- SSE Output (last 100 lines) ---"
           tail -100 "$SSE_FILE"
           echo "--- End ---"
@@ -129,5 +164,6 @@ jobs:
       - name: Summary
         run: |
           echo "=== Pipeline Complete ==="
-          echo "Session slug: ${{ steps.create-session.outputs.session_slug }}"
+          echo "Session slug: ${{ steps.resolve-session.outputs.session_slug }}"
+          echo "Session mode: ${{ steps.resolve-session.outputs.session_mode }}"
           echo "Run: ${{ github.run_id }}"
