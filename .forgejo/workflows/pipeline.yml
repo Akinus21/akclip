@@ -86,7 +86,7 @@ jobs:
 import sys, json
 sessions = json.load(sys.stdin)
 for s in sessions:
-    if s.get('slug') == '$SESSION_SLUG':
+    if s.get('slug') == '\$SESSION_SLUG':
         print(s['id'])
         break
 " 2>/dev/null || echo "")
