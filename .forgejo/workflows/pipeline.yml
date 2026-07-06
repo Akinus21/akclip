@@ -67,23 +67,16 @@ jobs:
           BASE="${{ env.OPENCODE_BASE_URL }}"
           AUTH="$OPENCODE_USER:$OPENCODE_SERVER_PASSWORD"
           
-          echo "Creating new session..."
           SESSION_JSON=$(curl -s -u "$AUTH" -X POST "$BASE/session" \
             -H 'Content-Type: application/json' \
             -d '{"title":"Forgejo Pipeline: ${{ github.repository }}"}')
-          echo "Create response: $SESSION_JSON"
-          
-          if [ -z "$SESSION_JSON" ]; then
-            echo "ERROR: Empty response from POST /session"
-            exit 1
-          fi
           
           SESSION_ID=$(echo "$SESSION_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
           SESSION_SLUG=$(echo "$SESSION_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['slug'])")
           
-          echo "Created session: $SESSION_ID (slug: $SESSION_SLUG)"
           echo "session_id=$SESSION_ID" >> $GITHUB_OUTPUT
           echo "session_slug=$SESSION_SLUG" >> $GITHUB_OUTPUT
+          echo "Created session: $SESSION_ID (slug: $SESSION_SLUG)"
 
       - name: Send prompt to agent
         run: |
@@ -92,18 +85,29 @@ jobs:
           AUTH="$OPENCODE_USER:$OPENCODE_SERVER_PASSWORD"
           SESSION_ID="${{ steps.create-session.outputs.session_id }}"
           
-          PROMPT=$(cat /tmp/pipeline_prompt.md)
+          # Safely encode the prompt as JSON using Python to avoid shell
+          # escaping issues with large multi-line content
+          python3 -c "
+          import json
+          with open('/tmp/pipeline_prompt.md', 'r') as f:
+              prompt = f.read()
+          with open('/tmp/message_payload.json', 'w') as f:
+              json.dump({'parts': [{'type': 'text', 'text': prompt}]}, f)
+          "
           
           echo "Sending prompt to session $SESSION_ID..."
-          RESPONSE=$(curl -s -u "$AUTH" -X POST "$BASE/session/$SESSION_ID/message" \
+          RESPONSE=$(curl -s -u "$AUTH" -X POST \
+            "$BASE/session/$SESSION_ID/message" \
             -H 'Content-Type: application/json' \
-            -d "{\"parts\": [{\"type\": \"text\", \"text\": \"$PROMPT\"}]}")
+            -d @/tmp/message_payload.json)
           echo "Agent response: $RESPONSE"
           
           if [ -z "$RESPONSE" ]; then
             echo "ERROR: Empty response from agent"
             exit 1
           fi
+          
+          echo "$RESPONSE" > /tmp/agent_response.json
 
       - name: Stream response (SSE)
         run: |
@@ -114,33 +118,12 @@ jobs:
           SSE_FILE="/tmp/oc_sse_response.txt"
           
           echo "Starting SSE stream for session $SESSION_ID..."
-          curl -s -N -u "$AUTH" \
+          timeout 600 curl -s -N -u "$AUTH" \
             "$BASE/session/$SESSION_ID/event?stream=true" \
-            > "$SSE_FILE" &
-          CURL_PID=$!
+            -o "$SSE_FILE"
           
-          MAX_WAIT=600
-          POLL_INTERVAL=10
-          ELAPSED=0
-          
-          while [ $ELAPSED -lt $MAX_WAIT ]; do
-            if grep -q 'TERMINATE\|"done":true' "$SSE_FILE" 2>/dev/null; then
-              echo "Response complete after ${ELAPSED}s"
-              kill $CURL_PID 2>/dev/null || true
-              break
-            fi
-            sleep $POLL_INTERVAL
-            ELAPSED=$((ELAPSED + POLL_INTERVAL))
-          done
-          
-          if [ $ELAPSED -ge $MAX_WAIT ]; then
-            echo "Timeout after ${MAX_WAIT}s"
-            kill $CURL_PID 2>/dev/null || true
-          fi
-          
-          wait $CURL_PID 2>/dev/null || true
-          echo "--- SSE Output ---"
-          cat "$SSE_FILE"
+          echo "--- SSE Output (last 100 lines) ---"
+          tail -100 "$SSE_FILE"
           echo "--- End ---"
 
       - name: Summary
