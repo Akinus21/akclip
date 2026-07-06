@@ -11,22 +11,25 @@ on:
     types: [created]
 
 env:
-  GITHUB_TOKEN:       ${{ github.token }}
-  GITHUB_SERVER_URL:  ${{ github.server_url }}
-  GITHUB_REPOSITORY: ${{ github.repository }}
-  BOT_NAME:          ${{ vars.BOT_NAME || 'devops-bot' }}
-  BOT_EMAIL:         ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-  MAIN_BRANCH:       ${{ vars.MAIN_BRANCH || 'main' }}
-  DEVOPS_BRANCH:     ${{ vars.DEVOPS_BRANCH || 'devops' }}
+  GITHUB_TOKEN:        ${{ github.token }}
+  GITHUB_SERVER_URL:   ${{ github.server_url }}
+  GITHUB_REPOSITORY:   ${{ github.repository }}
+  BOT_NAME:           ${{ vars.BOT_NAME || 'devops-bot' }}
+  BOT_EMAIL:          ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+  MAIN_BRANCH:        ${{ vars.MAIN_BRANCH || 'main' }}
+  DEVOPS_BRANCH:      ${{ vars.DEVOPS_BRANCH || 'devops' }}
   ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
-  BREW_TAP_ENABLED:  ${{ vars.BREW_TAP_ENABLED || 'false' }}
-  BREW_TAP_REPO:     ${{ vars.BREW_TAP_REPO || '' }}
-  BREW_TAP_BRANCH:   ${{ vars.BREW_TAP_BRANCH || 'main' }}
-  SOURCE_BIN_NAME:    ${{ vars.SOURCE_BIN_NAME || 'akclip' }}
-  VERSION_FILE:      ${{ vars.VERSION_FILE || '' }}
-  PLATFORM:          ${{ vars.PLATFORM || 'forgejo' }}
-  OPENCODE_MODEL:    ${{ vars.OPENCODE_MODEL || '' }}
-  TAP_TOKEN:         ${{ secrets.TAP_TOKEN || '' }}
+  BREW_TAP_ENABLED:   ${{ vars.BREW_TAP_ENABLED || 'false' }}
+  BREW_TAP_REPO:      ${{ vars.BREW_TAP_REPO || '' }}
+  BREW_TAP_BRANCH:    ${{ vars.BREW_TAP_BRANCH || 'main' }}
+  SOURCE_BIN_NAME:     ${{ vars.SOURCE_BIN_NAME || 'akclip' }}
+  VERSION_FILE:       ${{ vars.VERSION_FILE || '' }}
+  PLATFORM:           ${{ vars.PLATFORM || 'forgejo' }}
+  OPENCODE_MODEL:     ${{ vars.OPENCODE_MODEL || 'qwen3:8b' }}
+  OPENCODE_URL:       ${{ vars.OPENCODE_URL || 'http://10.200.200.3:4000' }}
+  OPENCODE_USER:      ${{ vars.OPENCODE_USER || 'opencode' }}
+  OPENCODE_PASS:      ${{ secrets.OPENCODE_PASS || '' }}
+  TAP_TOKEN:          ${{ secrets.TAP_TOKEN || '' }}
 
 concurrency:
   group: pipeline-${{ github.ref }}
@@ -57,10 +60,108 @@ jobs:
         env:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
 
-      - name: Generate opencode prompt
+      - name: Build OpenCode prompt
         run: .forgejo/scripts/build-prompt.sh
 
-      - name: Run opencode
+      - name: Create OpenCode session
+        id: create-session
         run: |
           set -euo pipefail
-          opencode run --auto "$(cat /tmp/pipeline_prompt.md)"
+          SESSION_FILE="/tmp/oc_session.txt"
+          echo "Creating OpenCode session..."
+          RESPONSE=$(curl -s -X POST \
+            -u "$OPENCODE_USER:$OPENCODE_PASS" \
+            -H "Content-Type: application/json" \
+            -d "{\"model\":\"$OPENCODE_MODEL\",\"workspace\":\"$GITHUB_WORKSPACE\",\"title\":\"pipeline-$GITHUB_RUN_ID\"}" \
+            "$OPENCODE_URL/session")
+          SESSION_ID=$(echo "$RESPONSE" | jq -r '.id // .sessionId // empty')
+          if [ -z "$SESSION_ID" ] || [ "$SESSION_ID" = "null" ]; then
+            echo "Failed to create session. Response: $RESPONSE"
+            exit 1
+          fi
+          echo "$SESSION_ID" > "$SESSION_FILE"
+          echo "session_id=$SESSION_ID" >> "$GITHUB_OUTPUT"
+          echo "session_file=$SESSION_FILE" >> "$GITHUB_OUTPUT"
+          echo "Session created: $SESSION_ID"
+
+      - name: Send message to OpenCode
+        run: |
+          set -euo pipefail
+          SESSION_FILE="/tmp/oc_session.txt"
+          SESSION_ID=$(cat "$SESSION_FILE")
+          PROMPT=$(cat /tmp/pipeline_prompt.md)
+          echo "Sending prompt to session $SESSION_ID..."
+          RESPONSE=$(curl -s -X POST \
+            -u "$OPENCODE_USER:$OPENCODE_PASS" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -n --arg prompt "$PROMPT" '{content: [{type: "text", text: $prompt}]}')" \
+            "$OPENCODE_URL/session/$SESSION_ID/message")
+          MSG_ID=$(echo "$RESPONSE" | jq -r '.id // .messageId // empty')
+          if [ -z "$MSG_ID" ] || [ "$MSG_ID" = "null" ]; then
+            echo "Failed to send message. Response: $RESPONSE"
+            exit 1
+          fi
+          echo "message_id=$MSG_ID" >> "$GITHUB_OUTPUT"
+          echo "Message sent: $MSG_ID"
+
+      - name: Stream and wait for response
+        run: |
+          set -euo pipefail
+          SESSION_FILE="/tmp/oc_session.txt"
+          SESSION_ID=$(cat "$SESSION_FILE")
+          MSG_ID="${INPUT_MESSAGE_ID:-}"
+          SSE_FILE="/tmp/oc_response.txt"
+          RESPONSE_FILE="/tmp/oc_final_response.json"
+          MAX_WAIT=600
+          POLL_INTERVAL=10
+          ELAPSED=0
+
+          echo "Starting SSE stream for session $SESSION_ID..."
+          curl -s -N -u "$OPENCODE_USER:$OPENCODE_PASS" \
+            "$OPENCODE_URL/session/$SESSION_ID/event?stream=true" \
+            > "$SSE_FILE" &
+          CURL_PID=$!
+
+          echo "Streaming in background (PID $CURL_PID), will poll for completion..."
+          while [ $ELAPSED -lt $MAX_WAIT ]; do
+            if grep -q '"done":true\|"status":"done"\|TERMINATE' "$SSE_FILE" 2>/dev/null; then
+              echo "Response complete detected after ${ELAPSED}s"
+              kill $CURL_PID 2>/dev/null || true
+              break
+            fi
+            sleep $POLL_INTERVAL
+            ELAPSED=$((ELAPSED + POLL_INTERVAL))
+            echo "Still waiting... (${ELAPSED}s / ${MAX_WAIT}s)"
+          done
+
+          if [ $ELAPSED -ge $MAX_WAIT ]; then
+            echo "Timeout waiting for response after ${MAX_WAIT}s"
+            kill $CURL_PID 2>/dev/null || true
+          fi
+
+          wait $CURL_PID 2>/dev/null || true
+          echo "--- SSE Stream Output ---"
+          cat "$SSE_FILE"
+          echo "--- End Stream Output ---"
+
+      - name: Post-process OpenCode response
+        run: |
+          set -euo pipefail
+          SSE_FILE="/tmp/oc_response.txt"
+          RESPONSE_FILE="/tmp/oc_final_response.json"
+
+          # Extract the final assistant message from SSE stream
+          # The SSE format typically has data: {...} lines
+          grep '^data:' "$SSE_FILE" 2>/dev/null \
+            | sed 's/^data: //' \
+            | jq -s 'map(select(. != null)) | .[-1]' \
+            > "$RESPONSE_FILE" 2>/dev/null || true
+
+          echo "=== OpenCode Response ==="
+          cat "$RESPONSE_FILE"
+          echo "========================="
+
+          # Extract actions from the response (modify as needed for your use case)
+          # The response structure depends on what OpenCode returns
+          # This is a placeholder — adjust based on actual OpenCode output format
+          echo "TODO: Parse response and execute actions (create PR, post comment, etc.)"
