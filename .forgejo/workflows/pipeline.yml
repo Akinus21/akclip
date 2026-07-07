@@ -165,10 +165,10 @@ jobs:
         if: env.BREW_TAP_ENABLED == 'true'
         run: |
           echo "Build bottles step starting"
-          mkdir -p /tmp/bottles/${{ steps.version.outputs.NEW_VERSION }}/bin
-          cp target/release/akclip /tmp/bottles/${{ steps.version.outputs.NEW_VERSION }}/bin/
+          mkdir -p /tmp/bottles/akclip/${{ steps.version.outputs.NEW_VERSION }}/bin
+          cp target/release/akclip /tmp/bottles/akclip/${{ steps.version.outputs.NEW_VERSION }}/bin/
           cd /tmp/bottles
-          tar czf /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz ${{ steps.version.outputs.NEW_VERSION }}
+          tar czf /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz akclip
           echo "Bottle created"
 
       - name: Compute shasums
