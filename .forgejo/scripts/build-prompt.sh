@@ -380,8 +380,8 @@ done
 
 1. Clone tap repo:
 ```bash
-git clone "https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git" /tmp/tap 2>/dev/null || \
-git clone "https://forge.akinus21.com/$BREW_TAP_REPO.git" /tmp/tap
+git clone "https://$TAP_TOKEN@$GITHUB_SERVER_URL/$BREW_TAP_REPO.git" /tmp/tap 2>/dev/null || \
+git clone "$GITHUB_SERVER_URL/$BREW_TAP_REPO.git" /tmp/tap
 cd /tmp/tap
 git config user.email "$BOT_EMAIL"
 git config user.name "$BOT_NAME"
@@ -400,8 +400,8 @@ sed -i "s/^  version \".*\"/  version \"$VERSION\"/" "$FORMULA_PATH"
 
 # Update source url + top-level sha256 (the source tarball's own hash,
 # not a bottle hash)
-sed -i "s|^  url \".*\"|  url \"https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION\"|" "$FORMULA_PATH"
-SOURCE_SHA=$(curl -sL "https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION" | shasum -a 256 | cut -d' ' -f1)
+sed -i "s|^  url \".*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION\"|" "$FORMULA_PATH"
+SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION" | shasum -a 256 | cut -d' ' -f1)
 sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
 
 # Update bottle shas — inspect the formula's actual whitespace/format
@@ -422,7 +422,7 @@ grep -oP 'sha256[^"]*"[^"]*"' "$FORMULA_PATH"
 ```bash
 git add Formula/
 git commit -m "Update $BIN to v$VERSION"
-git push https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git main
+git push "https://$TAP_TOKEN@$GITHUB_SERVER_URL/$BREW_TAP_REPO.git" main
 ```
 
 ## API Reference
