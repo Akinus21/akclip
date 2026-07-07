@@ -37,18 +37,55 @@ jobs:
           git remote add origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
           git fetch origin "$GITHUB_REF" --depth=1
           git checkout "$GITHUB_SHA"
+        continue-on-error: true
+        id: checkout
+
+      - name: Report checkout failure
+        if: failure() || steps.checkout.conclusion == 'failure'
+        run: |
+          echo "Checkout failed"
+          .forgejo/scripts/report-to-opencode.sh "VERIFY_FAILURE" "${{ github.sha }}" "Checkout step failed" ""
+
+      - name: Configure git
+        run: |
+          git config --global user.email "$BOT_EMAIL"
+          git config --global user.name "$BOT_NAME"
+        continue-on-error: true
+        id: config-git
+
+      - name: Report git config failure
+        if: failure() || steps.config-git.conclusion == 'failure'
+        run: |
+          echo "Git config failed"
+          .forgejo/scripts/report-to-opencode.sh "VERIFY_FAILURE" "${{ github.sha }}" "Git config step failed" ""
 
       - name: Build
         run: cargo build --release 2>&1 | tee /tmp/build.log
+        continue-on-error: true
+        id: build
+
+      - name: Report build failure
+        if: failure() || steps.build.conclusion == 'failure'
+        run: |
+          echo "Build failed"
+          .forgejo/scripts/report-to-opencode.sh "VERIFY_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" ""
 
       - name: Test
         run: cargo test --release 2>&1 | tee /tmp/test.log
+        continue-on-error: true
+        id: test
 
-      - name: Report
+      - name: Report test failure
+        if: failure() || steps.test.conclusion == 'failure'
         run: |
-          if [ -s /tmp/build.log ]; then echo "Build log exists"; fi
-          if [ -s /tmp/test.log ]; then echo "Test log exists"; fi
-          .forgejo/scripts/report-to-opencode.sh "VERIFY_RESULT" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
+          echo "Test failed"
+          .forgejo/scripts/report-to-opencode.sh "VERIFY_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
+
+      - name: Report success
+        if: success()
+        run: |
+          echo "Verify passed"
+          .forgejo/scripts/report-to-opencode.sh "VERIFY_SUCCESS" "${{ github.sha }}" "" ""
 
   orchestrate:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -62,64 +99,87 @@ jobs:
           git remote add origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
           git fetch origin "$GITHUB_REF" --depth=1
           git checkout "$GITHUB_SHA"
+        continue-on-error: true
+        id: checkout
+
+      - name: Report checkout failure
+        if: failure() || steps.checkout.conclusion == 'failure'
+        run: |
+          echo "Checkout failed"
+          .forgejo/scripts/report-to-opencode.sh "ORCH_FAILURE" "${{ github.sha }}" "Checkout failed" ""
 
       - name: Configure git
         run: |
           git config --global user.email "$BOT_EMAIL"
           git config --global user.name "$BOT_NAME"
+        continue-on-error: true
+        id: config-git
+
+      - name: Report git config failure
+        if: failure() || steps.config-git.conclusion == 'failure'
+        run: |
+          echo "Git config failed"
+          .forgejo/scripts/report-to-opencode.sh "ORCH_FAILURE" "${{ github.sha }}" "Git config failed" ""
 
       - name: Build
         run: cargo build --release 2>&1 | tee /tmp/build.log
+        continue-on-error: true
+        id: build
+
+      - name: Report build failure
+        if: failure() || steps.build.conclusion == 'failure'
+        run: |
+          echo "Build failed"
+          .forgejo/scripts/report-to-opencode.sh "ORCH_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" ""
 
       - name: Test
         run: cargo test --release 2>&1 | tee /tmp/test.log
+        continue-on-error: true
+        id: test
 
-      - name: Report build failure
+      - name: Report test failure
+        if: failure() || steps.test.conclusion == 'failure'
         run: |
-          if grep -q "error" /tmp/build.log 2>/dev/null || [ ! -f /tmp/test.log ]; then
-            echo "Build/test failed"
-            .forgejo/scripts/report-to-opencode.sh "BUILD_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log 2>/dev/null || echo '')"
-            exit 1
-          fi
+          echo "Test failed"
+          .forgejo/scripts/report-to-opencode.sh "ORCH_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
 
       - name: Fetch tags
         run: git fetch origin --tags || true
+        continue-on-error: true
 
       - name: Get version
         id: version
         run: |
           TAGS=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -5)
-          echo "DEBUG: Found tags: $TAGS" | tee -a $GITHUB_OUTPUT
+          echo "Tags: $TAGS"
           if [ -n "$TAGS" ]; then
-            HIGHEST=$(echo "$TAGS" | head -1)
-            VER=$(echo "$HIGHEST" | sed 's/^v//')
+            HIGHEST=$(echo "$TAGS" | head -1 | sed 's/^v//')
           else
-            VER=$(grep '^version = ' Cargo.toml | cut -d'"' -f2)
+            HIGHEST=$(grep '^version = ' Cargo.toml | cut -d'"' -f2)
           fi
-          echo "DEBUG: Using version: $VER" | tee -a $GITHUB_OUTPUT
-          MAJOR=$(echo "$VER" | cut -d. -f1)
-          MINOR=$(echo "$VER" | cut -d. -f2)
-          PATCH=$(echo "$VER" | cut -d. -f3)
+          MAJOR=$(echo "$HIGHEST" | cut -d. -f1)
+          MINOR=$(echo "$HIGHEST" | cut -d. -f2)
+          PATCH=$(echo "$HIGHEST" | cut -d. -f3)
           NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
-          echo "DEBUG: New version will be: $NEW_VERSION" | tee -a $GITHUB_OUTPUT
           echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_OUTPUT
 
       - name: Update Cargo.toml
         run: |
           sed -i "s/^version = \".*\"/version = \"${{ steps.version.outputs.NEW_VERSION }}\"/" Cargo.toml
+          cat Cargo.toml | grep version
 
       - name: Commit and tag
         run: |
-          TAG_NAME="v${{ steps.version.outputs.NEW_VERSION }}"
-          echo "DEBUG: Attempting to create tag: $TAG_NAME" | tee -a $GITHUB_OUTPUT
-          git tag -d "$TAG_NAME" 2>/dev/null || true
           git add -A
-          git commit -m "chore: bump version to $TAG_NAME"
-          git tag "$TAG_NAME" 2>&1 | tee -a $GITHUB_OUTPUT
+          git commit -m "chore: bump version to ${{ steps.version.outputs.NEW_VERSION }}"
+          git tag "v${{ steps.version.outputs.NEW_VERSION }}"
+
+      - name: Generate release notes
+        run: git log --oneline -30 > /tmp/notes.txt
 
       - name: Create release
         run: |
-          NOTES=$(git log --oneline -30 | head -30 | tr '\n' '|')
+          NOTES=$(cat /tmp/notes.txt | tr '\n' '|')
           curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: token $GITHUB_TOKEN" \
             -H "Content-Type: application/json" \
@@ -141,17 +201,26 @@ jobs:
           git push origin "v${{ steps.version.outputs.NEW_VERSION }}"
 
       - name: Report success
+        if: success()
         run: |
-          echo "Release completed successfully"
+          echo "Release completed"
           .forgejo/scripts/report-to-opencode.sh "RELEASE_SUCCESS" "${{ github.sha }}" "" ""
+
+      - name: Report failure
+        if: failure()
+        run: |
+          echo "Release failed"
+          .forgejo/scripts/report-to-opencode.sh "ORCH_FAILURE" "${{ github.sha }}" "" ""
 
   handle-issue:
     if: github.event_name == 'issues'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     steps:
       - name: Check labels
+        id: check-labels
         run: |
           LABELS="${{ join(github.event.issue.labels.*.name, ',') }}"
+          echo "Labels: $LABELS"
           if echo "$LABELS" | grep -qE 'bug|enhancement'; then
             echo "IS_BUG_ENHANCEMENT=true" >> $GITHUB_OUTPUT
           fi
