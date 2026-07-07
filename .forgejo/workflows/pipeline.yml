@@ -343,30 +343,29 @@ jobs:
       - name: Send issue to opencode
         if: steps.check-labels.outputs.IS_BUG == 'true' || steps.check-labels.outputs.IS_ENHANCEMENT == 'true'
         run: |
+          ISSUE_NUM="${{ github.event.issue.number }}"
           ISSUE_TITLE="${{ github.event.issue.title }}"
           ISSUE_BODY="${{ github.event.issue.body }}"
-          ISSUE_NUM="${{ github.event.issue.number }}"
           ISSUE_LABELS="${{ join(github.event.issue.labels.*.name, ',') }}"
-          cat > /tmp/issue_report.md << 'MARKDOWN'
-# New Issue - Devops Loop Started
-
-**Issue #ISSUE_NUM** | **Labels:** ISSUE_LABELS
-
-**Title:** ISSUE_TITLE
-
-**Body:**
-ISSUE_BODY
-
----
-
-Please fix this issue. Create a branch from devops, implement the fix, push with "fix(ci):" message to trigger the devops loop verify job.
-
-Steps:
-1. git checkout -b fix-issue-ISSUE_NUM devops
-2. Fix the issue in the code
-3. git add -A && git commit -m "fix(ci): fix issue #ISSUE_NUM"
-4. git push -u origin fix-issue-ISSUE_NUM
-5. After verify passes, I will merge to devops and then to main
-MARKDOWN
-          sed -i "s/ISSUE_NUM/$ISSUE_NUM/g; s|ISSUE_TITLE|$ISSUE_TITLE|g; s|ISSUE_BODY|$ISSUE_BODY|g; s|ISSUE_LABELS|$ISSUE_LABELS|g" /tmp/issue_report.md
+          echo "Writing issue report..."
+          echo "# New Issue - Devops Loop Started" > /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "Issue #$ISSUE_NUM | Labels: $ISSUE_LABELS" >> /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "Title: $ISSUE_TITLE" >> /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "Body:" >> /tmp/issue_report.md
+          echo "$ISSUE_BODY" >> /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "---" >> /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "Please fix this issue. Create a branch from devops, implement the fix, push with fix(ci): message to trigger the devops loop verify job." >> /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "Steps:" >> /tmp/issue_report.md
+          echo "1. git checkout -b fix-issue-$ISSUE_NUM devops" >> /tmp/issue_report.md
+          echo "2. Fix the issue in the code" >> /tmp/issue_report.md
+          echo "3. git add -A && git commit -m \"fix(ci): fix issue #$ISSUE_NUM\"" >> /tmp/issue_report.md
+          echo "4. git push -u origin fix-issue-$ISSUE_NUM" >> /tmp/issue_report.md
+          echo "5. After verify passes, I will merge to devops and then to main" >> /tmp/issue_report.md
+          cat /tmp/issue_report.md
           .forgejo/scripts/send-to-opencode.sh "/tmp/issue_report.md"
