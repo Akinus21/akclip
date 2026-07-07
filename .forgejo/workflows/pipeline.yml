@@ -104,6 +104,8 @@ jobs:
         run: |
           echo "Get version step starting"
           git fetch origin --tags
+          echo "Local tags after fetch:"
+          git tag -l | sort -V | tail -5
           TAGS=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -5)
           echo "Found tags: $TAGS"
           if [ -n "$TAGS" ]; then
@@ -115,7 +117,7 @@ jobs:
           MINOR=$(echo "$HIGHEST" | cut -d. -f2)
           PATCH=$(echo "$HIGHEST" | cut -d. -f3)
           NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
-          while git rev-parse "v$NEW_VERSION" >/dev/null 2>&1; do
+          while git rev-parse "refs/tags/v$NEW_VERSION" >/dev/null 2>&1; do
             echo "Tag v$NEW_VERSION exists, incrementing..."
             PATCH=$((PATCH + 1))
             NEW_VERSION="${MAJOR}.${MINOR}.$PATCH"
