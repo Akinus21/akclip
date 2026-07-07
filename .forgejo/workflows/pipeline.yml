@@ -162,11 +162,23 @@ jobs:
             --data-binary "@target/release/akclip"
 
       - name: Push
+        id: push
         run: |
           echo "Push step starting"
           git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
-          git push origin HEAD:main 2>&1 | tee /tmp/push.log
-          git push origin "v${{ steps.version.outputs.NEW_VERSION }}" 2>&1 | tee -a /tmp/push.log
+          
+          echo "=== Pushing main ===" > /tmp/push.log
+          git push origin HEAD:main >> /tmp/push.log 2>&1
+          MAIN_RESULT=$?
+          echo "Main push exit code: $MAIN_RESULT" >> /tmp/push.log
+          
+          echo "=== Push complete ===" >> /tmp/push.log
+          echo "Push completed"
+          
+          if [ $MAIN_RESULT -ne 0 ]; then
+            echo "PUSH_FAILED=true" >> $GITHUB_OUTPUT
+            exit 1
+          fi
 
       - name: Report success
         if: success()
@@ -177,7 +189,9 @@ jobs:
       - name: Report failure
         if: failure()
         run: |
-          echo "Release failed at step: $GITHUB_STEP_NAME"
+          echo "=== Release failed at step: $GITHUB_STEP_NAME ==="
+          echo "Push log:"
+          cat /tmp/push.log 2>/dev/null || echo "No push.log"
           .forgejo/scripts/report-to-opencode.sh "ORCH_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log 2>/dev/null || echo '')" "$(cat /tmp/test.log 2>/dev/null || echo '')" "$(cat /tmp/push.log 2>/dev/null || echo '')"
 
   handle-issue:
