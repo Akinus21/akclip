@@ -188,65 +188,71 @@ jobs:
             --data-binary "@target/release/akclip"
 
       - name: Build bottles
-        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
-          echo "ORCH: Building bottles"
-          cargo build --release --target x86_64-unknown-linux-gnu 2>&1 | tail -3
-          cargo build --release --target aarch64-unknown-linux-gnu 2>&1 | tail -3
+          echo "ORCH: Building bottles (BREW_TAP_ENABLED=$BREW_TAP_ENABLED)"
+          if [ "$BREW_TAP_ENABLED" = "true" ]; then
+            cargo build --release --target x86_64-unknown-linux-gnu 2>&1 | tail -3
+            cargo build --release --target aarch64-unknown-linux-gnu 2>&1 | tail -3
+          fi
 
       - name: Create bottle directories
-        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
-          mkdir -p /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin
-          cp target/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ || true
-          cp target/x86_64-unknown-linux-gnu/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ 2>/dev/null || true
-          cp target/aarch64-unknown-linux-gnu/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ 2>/dev/null || true
+          if [ "$BREW_TAP_ENABLED" = "true" ]; then
+            mkdir -p /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin
+            cp target/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ || true
+            cp target/x86_64-unknown-linux-gnu/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ 2>/dev/null || true
+            cp target/aarch64-unknown-linux-gnu/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ 2>/dev/null || true
+          fi
 
       - name: Pack bottles
-        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
-          tar czf /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz -C /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }} .
-          tar czf /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.arm64.bottle.tar.gz -C /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }} .
+          if [ "$BREW_TAP_ENABLED" = "true" ]; then
+            tar czf /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz -C /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }} .
+            tar czf /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.arm64.bottle.tar.gz -C /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }} .
+          fi
 
       - name: Calculate shasums
-        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         id: shasums
         run: |
-          X86_64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz | cut -d' ' -f1)
-          ARM64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.arm64.bottle.tar.gz | cut -d' ' -f1)
-          echo "X86_64_SHA=$X86_64_SHA" >> $GITHUB_OUTPUT
-          echo "ARM64_SHA=$ARM64_SHA" >> $GITHUB_OUTPUT
+          if [ "$BREW_TAP_ENABLED" = "true" ]; then
+            X86_64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz | cut -d' ' -f1)
+            ARM64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.arm64.bottle.tar.gz | cut -d' ' -f1)
+            echo "X86_64_SHA=$X86_64_SHA" >> $GITHUB_OUTPUT
+            echo "ARM64_SHA=$ARM64_SHA" >> $GITHUB_OUTPUT
+          fi
 
       - name: Upload bottles
-        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
-          UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.bump.outputs.NEW_VERSION }}" \
-            -H "Authorization: token $GITHUB_TOKEN" | python3 -c "import sys,json; print(json.load(sys.stdin)['upload_url'].replace('{?name,label}',''))")
-          for bottle in /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.*.bottle.tar.gz; do
-            curl -s -X POST "$UPLOAD_URL?name=$(basename $bottle)" \
-              -H "Authorization: token $GITHUB_TOKEN" \
-              -H "Content-Type: application/octet-stream" \
-              --data-binary "@$bottle"
-          done
+          if [ "$BREW_TAP_ENABLED" = "true" ]; then
+            UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.bump.outputs.NEW_VERSION }}" \
+              -H "Authorization: token $GITHUB_TOKEN" | python3 -c "import sys,json; print(json.load(sys.stdin)['upload_url'].replace('{?name,label}',''))")
+            for bottle in /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.*.bottle.tar.gz; do
+              curl -s -X POST "$UPLOAD_URL?name=$(basename $bottle)" \
+                -H "Authorization: token $GITHUB_TOKEN" \
+                -H "Content-Type: application/octet-stream" \
+                --data-binary "@$bottle"
+            done
+          fi
 
       - name: Update Homebrew formula
-        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
-          git clone "https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git" /tmp/tap 2>/dev/null || \
-          git clone "https://forge.akinus21.com/$BREW_TAP_REPO.git" /tmp/tap
-          cd /tmp/tap
-          git config user.email "$BOT_EMAIL"
-          git config user.name "$BOT_NAME"
-          FORMULA_PATH=$(ls Formula/*.rb | head -1)
-          sed -i "s/^  version \".*\"/  version \"${{ steps.bump.outputs.NEW_VERSION }}\"/" "$FORMULA_PATH"
-          sed -i "s|^  url \".*\"|  url \"https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v${{ steps.bump.outputs.NEW_VERSION }}/akclip-v${{ steps.bump.outputs.NEW_VERSION }}\"|" "$FORMULA_PATH"
-          SOURCE_SHA=$(curl -sL "https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v${{ steps.bump.outputs.NEW_VERSION }}/akclip-v${{ steps.bump.outputs.NEW_VERSION }}" | shasum -a 256 | cut -d' ' -f1)
-          sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
-          sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
-          sed -i "s/arm64_linux:  \"[^\"]*\"/arm64_linux:  \"${{ steps.shasums.outputs.ARM64_SHA }}\"/" "$FORMULA_PATH"
-          git add Formula/
-          git commit -m "Update akclip to v${{ steps.bump.outputs.NEW_VERSION }}"
-          git push "https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git" main
+          if [ "$BREW_TAP_ENABLED" = "true" ]; then
+            git clone "https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git" /tmp/tap 2>/dev/null || \
+            git clone "https://forge.akinus21.com/$BREW_TAP_REPO.git" /tmp/tap
+            cd /tmp/tap
+            git config user.email "$BOT_EMAIL"
+            git config user.name "$BOT_NAME"
+            FORMULA_PATH=$(ls Formula/*.rb | head -1)
+            sed -i "s/^  version \".*\"/  version \"${{ steps.bump.outputs.NEW_VERSION }}\"/" "$FORMULA_PATH"
+            sed -i "s|^  url \".*\"|  url \"https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v${{ steps.bump.outputs.NEW_VERSION }}/akclip-v${{ steps.bump.outputs.NEW_VERSION }}\"|" "$FORMULA_PATH"
+            SOURCE_SHA=$(curl -sL "https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v${{ steps.bump.outputs.NEW_VERSION }}/akclip-v${{ steps.bump.outputs.NEW_VERSION }}" | shasum -a 256 | cut -d' ' -f1)
+            sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
+            sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
+            sed -i "s/arm64_linux:  \"[^\"]*\"/arm64_linux:  \"${{ steps.shasums.outputs.ARM64_SHA }}\"/" "$FORMULA_PATH"
+            git add Formula/
+            git commit -m "Update akclip to v${{ steps.bump.outputs.NEW_VERSION }}"
+            git push "https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git" main
+          fi
 
       - name: Push version bump
         run: |
