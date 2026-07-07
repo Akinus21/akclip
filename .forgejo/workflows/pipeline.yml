@@ -168,7 +168,7 @@ jobs:
           mkdir -p /tmp/bottles/${{ steps.version.outputs.NEW_VERSION }}/bin
           cp target/release/akclip /tmp/bottles/${{ steps.version.outputs.NEW_VERSION }}/bin/
           cd /tmp/bottles
-          tar czf /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz ${{ steps.version.outputs.NEW_VERSION }}
+          tar czf /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz ${{ steps.version.outputs.NEW_VERSION }}
           echo "Bottle created"
 
       - name: Compute shasums
@@ -176,7 +176,7 @@ jobs:
         id: shasums
         run: |
           echo "Compute shasums step starting"
-          X86_64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz | cut -d' ' -f1)
+          X86_64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz | cut -d' ' -f1)
           echo "X86_64_SHA=$X86_64_SHA" >> $GITHUB_OUTPUT
           echo "x86_64: $X86_64_SHA"
 
@@ -186,10 +186,10 @@ jobs:
           echo "Upload bottles step starting"
           UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.NEW_VERSION }}" \
             -H "Authorization: token $GITHUB_TOKEN" | grep -o '"upload_url":"[^"]*' | cut -d'"' -f4)
-          curl -s -X POST "$UPLOAD_URL?name=akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz" \
+          curl -s -X POST "$UPLOAD_URL?name=akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz" \
             -H "Authorization: token $GITHUB_TOKEN" \
             -H "Content-Type: application/octet-stream" \
-            --data-binary @/tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz
+            --data-binary @/tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz
           echo "Bottle uploaded"
 
       - name: Update homebrew formula
