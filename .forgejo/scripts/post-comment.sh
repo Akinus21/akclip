@@ -11,8 +11,8 @@ if [ -z "$ISSUE_NUM" ] || [ -z "$COMMENT_BODY" ]; then
     exit 1
 fi
 
-GITHUB_SERVER_URL="${GITHUB_SERVER_URL:-https://forge.akinus21.com}"
-GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-akinus/akclip}"
+GITHUB_SERVER_URL="${GITHUB_SERVER_URL:-}"
+GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
 if [ -z "$GITHUB_TOKEN" ]; then

@@ -17,24 +17,27 @@ To set up this pipeline in a new repo:
    - `.forgejo/scripts/report-to-opencode.sh` - Reports CI results to opencode
    - `.forgejo/scripts/send-to-opencode.sh` - Sends issues/comments to opencode
 
-2. **Set these repository variables** in Forgejo settings:
+2. **Set these repository VARIABLES** in Forgejo settings (Settings → Actions → Variables):
    - `OPENCODE_BASE_URL` - Your opencode instance URL (e.g., `http://10.200.200.3:4000`)
    - `OPENCODE_USER` - opencode username (usually `opencode`)
    - `OPENCODE_URL` - Alternative variable name for base URL
-   - `BREW_TAP_ENABLED` - Set to `true` if using Homebrew
-   - `BREW_TAP_REPO` - Homebrew tap repo (e.g., `akinus/homebrew-akinus21-forge`)
+   - `BREW_TAP_ENABLED` - Set to `true` if using Homebrew bottles
+   - `BREW_TAP_REPO` - Homebrew tap repo path (e.g., `owner/homebrew-tap-name`)
+   - `BOT_NAME` - Bot name for commits (e.g., `devops-bot`)
+   - `BOT_EMAIL` - Bot email for commits
+   - `RUNNER_LABEL` - Label for the CI runner (optional)
 
-3. **Set these secrets** in Forgejo:
-   - `OPENCODE_SERVER_PASSWORD` - Password for opencode user
-   - `TAP_TOKEN` - Git token for pushing to homebrew tap
+3. **Set these repository SECRETS** in Forgejo (Settings → Actions → Secrets):
+   - `OPENCODE_SERVER_PASSWORD` - Password for the opencode user
+   - `TAP_TOKEN` - Git token with push access to the homebrew tap repo
 
 4. **Create opencode session** with title `Forgejo Pipeline: {repo-name}` where `{repo-name}` matches your repo name
 
 5. **Key принцип**: Only use `if: success()` OR `if: failure()` - NEVER `if: always()` as fallback!
 
 6. **Homebrew bottles** (if applicable):
-   - Filename: `akclip-X.Y.Z.x86_64_linux.bottle.tar.gz` (note `_linux` suffix)
-   - Structure: `akclip/X.Y.Z/bin/akclip` (formula name as top-level directory)
+   - Filename: `{name}-{version}.x86_64_linux.bottle.tar.gz` (note `_linux` suffix)
+   - Structure: `{name}/{version}/bin/{binary}` (formula name as top-level directory)
    - Permissions: `chmod +x` on binary before tarring
 
 ---
@@ -176,10 +179,10 @@ BUILD_LOG="${3:-}"
 TEST_LOG="${4:-}"
 PUSH_LOG="${5:-}"
 
-BASE=$(echo "${OPENCODE_BASE_URL:-http://10.200.200.3:4000}" | tr -d ' \t\n\r')
-AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
-TARGET_TITLE="Forgejo Pipeline: akclip"
-JOB_URL="${GITHUB_SERVER_URL:-https://forge.akinus21.com}/akinus/akclip/actions/runs/${GITHUB_RUN_ID:-unknown}"
+BASE=$(echo "${OPENCODE_BASE_URL}" | tr -d ' \t\n\r')
+AUTH="${OPENCODE_USER}:${OPENCODE_SERVER_PASSWORD}"
+TARGET_TITLE="Forgejo Pipeline: $REPO_NAME"
+JOB_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
 # Find session with retry
 SESSION_ID=""
@@ -573,7 +576,7 @@ Auth: `-H "Authorization: token $GITHUB_TOKEN"`
 
 ## Homebrew Formula (when BREW_TAP_ENABLED=true)
 
-1. Clone tap repo: `git clone https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git /tmp/tap`
+1. Clone tap repo: `git clone https://$TAP_TOKEN@$GITHUB_SERVER_URL/$BREW_TAP_REPO.git /tmp/tap`
 2. Update the formula file (`Formula/*.rb`) with the new version and the
    **real** bottle shasums computed in the Bottle Building step. The sha256
    fields in the `bottle do` block must be actual output of `shasum -a 256`
@@ -589,9 +592,9 @@ sha256 cellar: :any_skip_relocation, x86_64_linux: "db677f38-84d8-4ecb-9113-bddf
    FORMULA_PATH=$(ls Formula/*.rb | head -1)
 
    sed -i "s/^  version \".*\"/  version \"$VERSION\"/" "$FORMULA_PATH"
-   sed -i "s|^  url \".*\"|  url \"https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION\"|" "$FORMULA_PATH"
+   sed -i "s|^  url \".*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION\"|" "$FORMULA_PATH"
 
-   SOURCE_SHA=$(curl -sL "https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION" | shasum -a 256 | cut -d' ' -f1)
+   SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/$BIN-v$VERSION" | shasum -a 256 | cut -d' ' -f1)
    sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
 
    sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"$X86_64_SHA\"/" "$FORMULA_PATH"
@@ -601,19 +604,19 @@ sha256 cellar: :any_skip_relocation, x86_64_linux: "db677f38-84d8-4ecb-9113-bddf
    match (e.g. two spaces after `arm64_linux:` in some formulas, one
    elsewhere) — check the target file's real formatting before assuming
    the pattern above matches verbatim.
-3. Commit and push: `git push https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git main`
+3. Commit and push: `git push https://$TAP_TOKEN@$GITHUB_SERVER_URL/$BREW_TAP_REPO.git main`
 
 ### Homebrew Formula Example (with bottle block):
 ```ruby
 class Akclip < Formula
   desc "Command-line utility"
-  homepage "https://forge.akinus21.com/akinus/akclip"
-  url "https://forge.akinus21.com/akinus/akclip/releases/download/v0.0.95/akclip-v0.0.95"
+  homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+  url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v0.0.95/akclip-v0.0.95"
   version "0.0.95"
   sha256 "b03cd898c521b5218a993de3f7b9199682c941ab41683ed20dfa87113e1075bc"
   license "MIT"
   bottle do
-    root_url "https://forge.akinus21.com/akinus/akclip/releases/download/v0.0.95"
+    root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v0.0.95"
     sha256 cellar: :any_skip_relocation, x86_64_linux: "<64-char hex sha256 of the x86_64 bottle tarball>"
     sha256 cellar: :any_skip_relocation, arm64_linux:  "<64-char hex sha256 of the arm64 bottle tarball>"
   end
@@ -659,7 +662,7 @@ end
 
 ### Posting Comments to Issues
 ```bash
-curl -s -X POST "https://forge.akinus21.com/api/v1/repos/akinus/akclip/issues/73/comments" \
+curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUM/comments" \
   -H "Authorization: token $GITHUB_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"body": "Your comment here"}'

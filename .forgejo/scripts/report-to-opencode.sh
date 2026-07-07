@@ -9,10 +9,10 @@ BUILD_LOG="${3:-}"
 TEST_LOG="${4:-}"
 PUSH_LOG="${5:-}"
 
-BASE=$(echo "${OPENCODE_BASE_URL:-http://10.200.200.3:4000}" | tr -d ' \t\n\r')
-AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
+BASE=$(echo "${OPENCODE_BASE_URL}" | tr -d ' \t\n\r')
+AUTH="${OPENCODE_USER}:${OPENCODE_SERVER_PASSWORD}"
 TARGET_TITLE="Forgejo Pipeline: akclip"
-JOB_URL="${GITHUB_SERVER_URL:-https://forge.akinus21.com}/akinus/akclip/actions/runs/${GITHUB_RUN_ID:-unknown}"
+JOB_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
 echo "=== REPORTING $REASON ==="
 echo "BASE: $BASE"
