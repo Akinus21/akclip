@@ -67,26 +67,25 @@ jobs:
           BASE="${{ env.OPENCODE_BASE_URL }}"
           AUTH="$OPENCODE_USER:$OPENCODE_SERVER_PASSWORD"
 
-          # Build a session slug from the current context (branch, PR, or issue)
-          if [ "${{ github.event_name }}" = "pull_request_review_comment" ] ||
-             [ "${{ github.event_name }}" = "issue_comment" ]; then
+          if [ "${{ github.event_name }}" = "pull_request_review_comment" ] || [ "${{ github.event_name }}" = "issue_comment" ]; then
             SESSION_SLUG="pr-${{ github.event.pull_request.number }}"
           elif [ "${{ github.event_name }}" = "issues" ]; then
             SESSION_SLUG="issue-${{ github.event.issue.number }}"
           else
             SESSION_SLUG="branch-${{ github.ref_name }}"
           fi
+          export SESSION_SLUG
           echo "Looking for existing session with slug: $SESSION_SLUG"
 
-          # List all sessions and try to find a matching one
           SESSION_JSON=$(curl -s -u "$AUTH" "$BASE/session")
           echo "Sessions list response: $SESSION_JSON"
 
-          SESSION_ID=$(echo "$SESSION_JSON" | python3 -c "
-import sys, json
+          SESSION_ID=$(echo "$SESSION_JSON" | SESSION_SLUG="$SESSION_SLUG" python3 -c "
+import sys, json, os
 sessions = json.load(sys.stdin)
+slug = os.environ.get('SESSION_SLUG', '')
 for s in sessions:
-    if s.get('slug') == '\$SESSION_SLUG':
+    if s.get('slug') == slug:
         print(s['id'])
         break
 " 2>/dev/null || echo "")
@@ -121,14 +120,12 @@ for s in sessions:
 
           echo "Sending to session $SESSION_ID (mode: $MODE)"
 
-          # Safely encode the prompt as JSON using Python to avoid shell
-          # escaping issues with large multi-line content
           python3 -c "
-          import json
-          with open('/tmp/pipeline_prompt.md', 'r') as f:
-              prompt = f.read()
-          with open('/tmp/message_payload.json', 'w') as f:
-              json.dump({'parts': [{'type': 'text', 'text': prompt}]}, f)
+import json
+with open('/tmp/pipeline_prompt.md', 'r') as f:
+    prompt = f.read()
+with open('/tmp/message_payload.json', 'w') as f:
+    json.dump({'parts': [{'type': 'text', 'text': prompt}]}, f)
           "
 
           RESPONSE=$(curl -s -u "$AUTH" -X POST \
