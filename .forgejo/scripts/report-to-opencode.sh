@@ -12,22 +12,26 @@ TEST_LOG="${4:-}"
 BASE="${OPENCODE_BASE_URL:-http://10.200.200.3:4000}"
 AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
 
-# Use the persistent session - same session name used by orchestrate job
-SESSION_SLUG="Forgejo Pipeline: akclip"
+# Use the persistent session - search by title or slug
+TARGET_TITLE="Forgejo Pipeline: akclip"
 
-echo "Reporting $REASON to opencode session: $SESSION_SLUG"
+echo "Reporting $REASON to opencode session: $TARGET_TITLE"
 
 # Find or create the session
 SESSION_JSON=$(curl -s -u "$AUTH" "$BASE/session")
-printf '%s\n' 'import sys, json, os' 'sessions = json.load(sys.stdin)' 'slug = os.environ.get("SESSION_SLUG", "")' 'for s in sessions:' '    if s.get("slug") == slug:' '        print(s["id"])' '        break' > /tmp/find_session.py
 
-SESSION_ID=$(echo "$SESSION_JSON" | SESSION_SLUG="$SESSION_SLUG" python3 /tmp/find_session.py 2>/dev/null || echo "")
+# Debug: print available sessions
+echo "Available sessions: $SESSION_JSON" >> /tmp/session_debug.log
+
+printf '%s\n' 'import sys, json, os' 'sessions = json.load(sys.stdin)' 'title = os.environ.get("TARGET_TITLE", "")' 'for s in sessions:' '    if s.get("title") == title or s.get("slug") == title:' '        print(s["id"])' '        break' > /tmp/find_session.py
+
+SESSION_ID=$(echo "$SESSION_JSON" | TARGET_TITLE="$TARGET_TITLE" python3 /tmp/find_session.py 2>/dev/null || echo "")
 
 if [ -z "$SESSION_ID" ]; then
     echo "No session found, creating new one..."
     SESSION_JSON=$(curl -s -u "$AUTH" -X POST "$BASE/session" \
         -H 'Content-Type: application/json' \
-        -d "{\"title\":\"Forgejo Pipeline: akclip\"}")
+        -d "{\"title\":\"$TARGET_TITLE\"}")
     SESSION_ID=$(echo "$SESSION_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])" 2>/dev/null || echo "")
 fi
 
