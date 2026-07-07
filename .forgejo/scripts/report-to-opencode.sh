@@ -8,6 +8,7 @@ REASON="$1"
 SHA="${2:-}"
 BUILD_LOG="${3:-}"
 TEST_LOG="${4:-}"
+PUSH_LOG="${5:-}"
 
 BASE="${OPENCODE_BASE_URL:-http://10.200.200.3:4000}"
 AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"

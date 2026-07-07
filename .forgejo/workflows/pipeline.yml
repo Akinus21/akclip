@@ -114,6 +114,11 @@ jobs:
           MINOR=$(echo "$HIGHEST" | cut -d. -f2)
           PATCH=$(echo "$HIGHEST" | cut -d. -f3)
           NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          while git rev-parse "v$NEW_VERSION" >/dev/null 2>&1; do
+            echo "Tag v$NEW_VERSION exists, incrementing..."
+            PATCH=$((PATCH + 1))
+            NEW_VERSION="${MAJOR}.${MINOR}.$PATCH"
+          done
           echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_OUTPUT
           echo "Version: $NEW_VERSION"
 
@@ -159,20 +164,20 @@ jobs:
         run: |
           echo "Push step starting"
           git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
-          git push origin HEAD:main
-          git push origin "v${{ steps.version.outputs.NEW_VERSION }}"
+          git push origin HEAD:main 2>&1 | tee /tmp/push.log
+          git push origin "v${{ steps.version.outputs.NEW_VERSION }}" 2>&1 | tee -a /tmp/push.log
 
       - name: Report success
         if: success()
         run: |
           echo "Release completed"
-          .forgejo/scripts/report-to-opencode.sh "RELEASE_SUCCESS" "${{ github.sha }}" "" ""
+          .forgejo/scripts/report-to-opencode.sh "RELEASE_SUCCESS" "${{ github.sha }}" "" "" ""
 
       - name: Report failure
         if: failure()
         run: |
           echo "Release failed at step: $GITHUB_STEP_NAME"
-          .forgejo/scripts/report-to-opencode.sh "ORCH_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log 2>/dev/null || echo '')" "$(cat /tmp/test.log 2>/dev/null || echo '')"
+          .forgejo/scripts/report-to-opencode.sh "ORCH_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log 2>/dev/null || echo '')" "$(cat /tmp/test.log 2>/dev/null || echo '')" "$(cat /tmp/push.log 2>/dev/null || echo '')"
 
   handle-issue:
     if: github.event_name == 'issues'
