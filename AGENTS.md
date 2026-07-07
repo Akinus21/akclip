@@ -237,38 +237,49 @@ end
 
 ---
 
+## Devops Loop
+
+The **Devops Loop** is the iterative process between me (opencode) and the Forgejo CI workflow:
+
+1. **Issue created** with `bug` or `enhancement` label → CI sends issue details to me
+2. **I fix the code** → push to `devops` branch with `fix(ci):` message
+3. **Verify job runs** on `devops` → build + test only (no release)
+4. If **fails** → reports to me → I fix again → push to `devops` → loop until success
+5. If **succeeds** → I push to `main` → orchestrate job runs (full release pipeline)
+
+### Branch Purposes
+- **`devops`** = development branch for the Devops Loop. Verify job runs here. ALWAYS has working code during loop.
+- **`main`** = production branch. Orchestrate job runs here. ALWAYS has working code. Bump version, create release, bottles, update homebrew.
+- **`issue-*`** branches = obsolete. Deleted when their issues close.
+
+### Workflow Jobs
+- **`verify`** (devops branch): Build + test, report to opencode. No release.
+- **`orchestrate`** (main branch): Full CI/CD - build, test, bump version, release, bottles, homebrew.
+- **`handle-issue`** (bug/enhancement issues): Send issue details to opencode to start loop.
+
 ## Session Context (Persists Across Sessions)
 
 ### Architecture
-This is a **persistent agent** CI orchestration setup, not a one-shot pipeline run. The architecture is two-layer:
-1. **Forgejo workflow** (`.forgejo/workflows/pipeline.yml`): Thin bootstrap - detects events, builds prompt via `build-prompt.sh`, creates/retrieves opencode session, sends prompt, streams SSE response.
-2. **opencode (this agent)**: Does all actual CI work — build, test, AI-fix, release, bottles, formula-update, tidy, PRs.
+This is a **persistent agent** CI orchestration setup. The architecture is two-layer:
+1. **Forgejo workflow**: Thin bootstrap - runs jobs (verify, orchestrate, handle-issue), reports results to opencode via `report-to-opencode.sh` and `send-to-opencode.sh`.
+2. **opencode (me)**: Receives CI reports, fixes code, pushes back to devops, merges to main when ready.
 
 ### Communication
 - **Forgejo API base**: `https://forge.akinus21.com/api/v1/repos/akinus/akclip`
 - **Auth token**: `4ff9cdc1f2fa47461a7b1a5484a27ffb0028f8b4` (FORGEJOBOT_TOKEN from `~/.env`)
-- **Auth header**: `Authorization: token 4ff9cdc1f2fa47461a7b1a5484a27ffb0028f8b4`
-- **Opencode server**: `http://10.200.200.3:4000` (currently unreachable — use Forgejo API directly)
+- **Opencode session**: `Forgejo Pipeline: akclip` (persistent session for all CI ↔ opencode communication)
 
 ### Project Details
 - **Repo**: `akinus/akclip` on forge.akinus21.com
 - **Language**: Rust (Cargo.toml at root)
 - **Binary**: `akclip` — lightweight cross-platform clipboard utility
-- **Current version**: 0.1.1 (from Cargo.toml)
-- **Branches**: main (protected=false), devops (protected=false), issue-* (orphaned)
-- **BREW_TAP_ENABLED**: false (no Homebrew bottle/formula updates)
-
-### Working Locally
-The opencode server at `10.200.200.3:4000` may be unreachable. When running CI tasks:
-1. Clone repo: `git clone https://forge.akinus21.com/akinus/akclip.git ~/workspace/projects/akclip`
-2. Set git identity before commits: `git config --global user.email "devops-bot@akinus21.com" && git config --global user.name "devops-bot"`
-3. For git push with SSH: `export GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no"`
-4. Push commits back via Forgejo API or git push with credentials
+- **Branches**: main (production), devops (development/verify)
+- **BREW_TAP_ENABLED**: true (Homebrew bottles and formula updates enabled)
 
 ### Workflow Triggers
-- Push to `main`, `devops`, or `issue-*`
-- Issues with `bug` or `enhancement` label (opened or labeled)
-- `@forgejo-actions` mention in issue/PR comments
+- Push to `devops` → runs `verify` job
+- Push to `main` → runs `orchestrate` job
+- Issues with `bug` or `enhancement` label → runs `handle-issue` job (starts Devops Loop)
 
 ## Exit Codes
 
