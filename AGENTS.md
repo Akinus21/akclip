@@ -237,6 +237,39 @@ end
 
 ---
 
+## Session Context (Persists Across Sessions)
+
+### Architecture
+This is a **persistent agent** CI orchestration setup, not a one-shot pipeline run. The architecture is two-layer:
+1. **Forgejo workflow** (`.forgejo/workflows/pipeline.yml`): Thin bootstrap - detects events, builds prompt via `build-prompt.sh`, creates/retrieves opencode session, sends prompt, streams SSE response.
+2. **opencode (this agent)**: Does all actual CI work — build, test, AI-fix, release, bottles, formula-update, tidy, PRs.
+
+### Communication
+- **Forgejo API base**: `https://forge.akinus21.com/api/v1/repos/akinus/akclip`
+- **Auth token**: `4ff9cdc1f2fa47461a7b1a5484a27ffb0028f8b4` (FORGEJOBOT_TOKEN from `~/.env`)
+- **Auth header**: `Authorization: token 4ff9cdc1f2fa47461a7b1a5484a27ffb0028f8b4`
+- **Opencode server**: `http://10.200.200.3:4000` (currently unreachable — use Forgejo API directly)
+
+### Project Details
+- **Repo**: `akinus/akclip` on forge.akinus21.com
+- **Language**: Rust (Cargo.toml at root)
+- **Binary**: `akclip` — lightweight cross-platform clipboard utility
+- **Current version**: 0.1.1 (from Cargo.toml)
+- **Branches**: main (protected=false), devops (protected=false), issue-* (orphaned)
+- **BREW_TAP_ENABLED**: false (no Homebrew bottle/formula updates)
+
+### Working Locally
+The opencode server at `10.200.200.3:4000` may be unreachable. When running CI tasks:
+1. Clone repo: `git clone https://forge.akinus21.com/akinus/akclip.git ~/workspace/projects/akclip`
+2. Set git identity before commits: `git config --global user.email "devops-bot@akinus21.com" && git config --global user.name "devops-bot"`
+3. For git push with SSH: `export GIT_SSH_COMMAND="ssh -i /home/akinus/.ssh/github -o StrictHostKeyChecking=no"`
+4. Push commits back via Forgejo API or git push with credentials
+
+### Workflow Triggers
+- Push to `main`, `devops`, or `issue-*`
+- Issues with `bug` or `enhancement` label (opened or labeled)
+- `@forgejo-actions` mention in issue/PR comments
+
 ## Exit Codes
 
 - `0` = success
