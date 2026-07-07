@@ -334,32 +334,26 @@ jobs:
           ISSUE_BODY="${{ github.event.issue.body }}"
           ISSUE_NUM="${{ github.event.issue.number }}"
           ISSUE_LABELS="${{ join(github.event.issue.labels.*.name, ',') }}"
-          python3 <<PYEOF
-import os
-issue_num = os.environ.get('ISSUE_NUM', '')
-issue_title = os.environ.get('ISSUE_TITLE', '')
-issue_body = os.environ.get('ISSUE_BODY', '')
-issue_labels = os.environ.get('ISSUE_LABELS', '')
-with open('/tmp/issue_report.md', 'w') as f:
-    f.write(f'''# New Issue - Devops Loop Started
+          cat > /tmp/issue_report.md << 'MARKDOWN'
+# New Issue - Devops Loop Started
 
-**Issue #{issue_num}** | **Labels:** {issue_labels}
+**Issue #ISSUE_NUM** | **Labels:** ISSUE_LABELS
 
-**Title:** {issue_title}
+**Title:** ISSUE_TITLE
 
 **Body:**
-{issue_body}
+ISSUE_BODY
 
 ---
 
-Please fix this issue. Create a branch from devops, implement the fix, push with \`fix(ci):\` message to trigger the devops loop verify job.
+Please fix this issue. Create a branch from devops, implement the fix, push with `fix(ci):` message to trigger the devops loop verify job.
 
 Steps:
-1. \`git checkout -b fix-issue-{issue_num} devops\`
+1. `git checkout -b fix-issue-ISSUE_NUM devops`
 2. Fix the issue in the code
-3. \`git add -A && git commit -m "fix(ci): fix issue #{issue_num}"\`
-4. \`git push -u origin fix-issue-{issue_num}\`
+3. `git add -A && git commit -m "fix(ci): fix issue #ISSUE_NUM"`
+4. `git push -u origin fix-issue-ISSUE_NUM`
 5. After verify passes, I will merge to devops and then to main
-''')
-PYEOF
+MARKDOWN
+          sed -i "s/ISSUE_NUM/$ISSUE_NUM/g; s|ISSUE_TITLE|$ISSUE_TITLE|g; s|ISSUE_BODY|$ISSUE_BODY|g; s|ISSUE_LABELS|$ISSUE_LABELS|g" /tmp/issue_report.md
           .forgejo/scripts/send-to-opencode.sh "/tmp/issue_report.md"
