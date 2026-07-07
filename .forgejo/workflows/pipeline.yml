@@ -84,16 +84,20 @@ jobs:
       - name: Get version
         id: version
         run: |
-          TAGS=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          TAGS=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -5)
+          echo "DEBUG: Found tags: $TAGS" | tee -a $GITHUB_OUTPUT
           if [ -n "$TAGS" ]; then
-            VER=$(echo "$TAGS" | sed 's/v//')
+            HIGHEST=$(echo "$TAGS" | head -1)
+            VER=$(echo "$HIGHEST" | sed 's/^v//')
           else
             VER=$(grep '^version = ' Cargo.toml | cut -d'"' -f2)
           fi
+          echo "DEBUG: Using version: $VER" | tee -a $GITHUB_OUTPUT
           MAJOR=$(echo "$VER" | cut -d. -f1)
           MINOR=$(echo "$VER" | cut -d. -f2)
           PATCH=$(echo "$VER" | cut -d. -f3)
           NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          echo "DEBUG: New version will be: $NEW_VERSION" | tee -a $GITHUB_OUTPUT
           echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_OUTPUT
 
       - name: Update Cargo.toml
@@ -102,9 +106,12 @@ jobs:
 
       - name: Commit and tag
         run: |
+          TAG_NAME="v${{ steps.version.outputs.NEW_VERSION }}"
+          echo "DEBUG: Attempting to create tag: $TAG_NAME" | tee -a $GITHUB_OUTPUT
+          git tag -d "$TAG_NAME" 2>/dev/null || true
           git add -A
-          git commit -m "chore: bump version to ${{ steps.version.outputs.NEW_VERSION }}"
-          git tag "v${{ steps.version.outputs.NEW_VERSION }}"
+          git commit -m "chore: bump version to $TAG_NAME"
+          git tag "$TAG_NAME" 2>&1 | tee -a $GITHUB_OUTPUT
 
       - name: Create release
         run: |
