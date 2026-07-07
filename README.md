@@ -111,7 +111,3 @@ MIT
 # devops trigger
 # devops trigger 2
 # trigger pipeline
->>>>>>> origin/main
-# trigger
-trigger
-test-1783197179
