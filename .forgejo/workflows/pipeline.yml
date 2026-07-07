@@ -150,11 +150,12 @@ jobs:
 
       - name: Create release
         run: |
+          NOTES=$(cat /tmp/notes.txt | python3 -c "import sys,json; print(json.dumps(sys.stdin.read()))")
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: token $GITHUB_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "{\"tag_name\":\"v${{ steps.bump.outputs.NEW_VERSION }}\",\"name\":\"v${{ steps.bump.outputs.NEW_VERSION }}\",\"body\":\"$(cat /tmp/notes.txt)\"}"
+            -d "{\"tag_name\":\"v${{ steps.bump.outputs.NEW_VERSION }}\",\"name\":\"v${{ steps.bump.outputs.NEW_VERSION }}\",\"body\":$NOTES}"
 
       - name: Upload artifact
         run: |
