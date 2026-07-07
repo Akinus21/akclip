@@ -83,11 +83,39 @@ echo "JOB_URL: $JOB_URL"
 
 # Find session ID with retry
 find_session() {
-    local sessions response session_id
+    local sessions response session_id curl_exit_code
     for i in 1 2 3 4 5; do
-        sessions=$(curl -s --connect-timeout 5 -u "$AUTH" "$BASE/session" 2>/dev/null)
-        if [ -n "$sessions" ] && echo "$sessions" | python3 -c "import sys,json; json.load(sys.stdin)" 2>/dev/null; then
-            session_id=$(echo "$sessions" | python3 -c "
+        echo "Session lookup attempt $i..."
+        # Capture both stdout and exit code
+        response=$(curl -s -w "\n%{http_code}" --connect-timeout 10 -u "$AUTH" "$BASE/session" 2>&1)
+        curl_exit_code=$?
+        echo "Curl exit code: $curl_exit_code"
+        echo "Response length: ${#response}"
+        
+        if [ $curl_exit_code -ne 0 ]; then
+            echo "Curl failed with code $curl_exit_code"
+            sleep 2
+            continue
+        fi
+        
+        if [ -z "$response" ]; then
+            echo "Empty response, retry $i"
+            sleep 2
+            continue
+        fi
+        
+        # Extract body and status code
+        local http_code=$(echo "$response" | tail -1)
+        local body=$(echo "$response" | sed '$d')
+        echo "HTTP status: $http_code"
+        
+        if [ "$http_code" != "200" ]; then
+            echo "Non-200 response: $body"
+            sleep 2
+            continue
+        fi
+        
+        session_id=$(echo "$body" | python3 -c "
 import sys, json
 try:
     sessions = json.load(sys.stdin)
@@ -95,15 +123,17 @@ try:
         if 'Forgejo Pipeline: akclip' in (s.get('title','') or '') or 'forgejo-pipeline-akclip' in (s.get('slug','') or ''):
             print(s['id'])
             break
-except: pass
-" 2>/dev/null)
-            if [ -n "$session_id" ]; then
-                echo "Found session: $session_id"
-                echo "$session_id"
-                return 0
-            fi
+except Exception as e:
+    print(f'PARSE_ERROR: {e}', file=sys.stderr)
+" 2>&1)
+        
+        if [ -n "$session_id" ] && [[ "$session_id" != PARSE_ERROR* ]]; then
+            echo "Found session: $session_id"
+            echo "$session_id"
+            return 0
         fi
-        echo "Retry $i..."
+        
+        echo "Session not found in response, retry $i"
         sleep 2
     done
     return 1
@@ -128,27 +158,43 @@ fi
 # Send message with retry
 send_report() {
     local msg="$1"
-    local payload
-    local response
+    local payload response http_code
+    local curl_exit_code
     
     for i in 1 2 3 4 5; do
-        payload=$(python3 -c "import json,sys; print(json.dumps({'parts':[{'type':'text','text':sys.stdin.read()}]))" <<< "$msg" 2>/dev/null)
+        echo "Send attempt $i..."
+        
+        # Create payload
+        payload=$(python3 -c "import json,sys; print(json.dumps({'parts':[{'type':'text','text':sys.stdin.read()}]))" <<< "$msg" 2>&1)
         if [ -z "$payload" ]; then
             echo "Failed to create payload, retry $i"
             sleep 1
             continue
         fi
         
-        response=$(curl -s --connect-timeout 10 -u "$AUTH" -X POST \
+        # Send with full response capture
+        response=$(curl -s -w "\n%{http_code}" --connect-timeout 15 -u "$AUTH" -X POST \
             "$BASE/session/$SESSION_ID/message" \
             -H 'Content-Type: application/json' \
-            -d "$payload" 2>/dev/null)
-        if [ -n "$response" ]; then
-            echo "Response: ${response:0:200}"
-            return 0
+            -d "$payload" 2>&1)
+        curl_exit_code=$?
+        
+        if [ $curl_exit_code -ne 0 ]; then
+            echo "Curl failed with code $curl_exit_code, retry $i"
+            sleep 2
+            continue
         fi
-        echo "Retry $i..."
-        sleep 2
+        
+        http_code=$(echo "$response" | tail -1)
+        local body=$(echo "$response" | sed '$d')
+        
+        if [ "$http_code" = "200" ] || [ "$http_code" = "201" ]; then
+            echo "Success! Response: ${body:0:200}"
+            return 0
+        else
+            echo "HTTP $http_code: ${body:0:200}, retry $i"
+            sleep 2
+        fi
     done
     return 1
 }
