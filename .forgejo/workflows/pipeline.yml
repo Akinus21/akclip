@@ -107,13 +107,9 @@ jobs:
           BASE="${{ env.OPENCODE_BASE_URL }}"
           AUTH="$OPENCODE_USER:$OPENCODE_SERVER_PASSWORD"
 
-          if [ "${{ github.event_name }}" = "pull_request_review_comment" ] || [ "${{ github.event_name }}" = "issue_comment" ]; then
-            SESSION_SLUG="pr-${{ github.event.pull_request.number }}"
-          elif [ "${{ github.event_name }}" = "issues" ]; then
-            SESSION_SLUG="issue-${{ github.event.issue.number }}"
-          else
-            SESSION_SLUG="branch-${{ github.ref_name }}"
-          fi
+          # Use a persistent project session - all orchestrate calls go to the same session
+          # This ensures conversation continuity across workflow runs
+          SESSION_SLUG="project-${{ github.repository }}-orchestrate"
           export SESSION_SLUG
           echo "Looking for existing session with slug: $SESSION_SLUG"
 
