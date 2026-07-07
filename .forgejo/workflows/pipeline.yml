@@ -15,7 +15,7 @@ env:
   BREW_TAP_ENABLED:  ${{ vars.BREW_TAP_ENABLED || 'false' }}
   BREW_TAP_REPO:     ${{ vars.BREW_TAP_REPO || '' }}
   TAP_TOKEN:         ${{ secrets.TAP_TOKEN || '' }}
-  OPENCODE_BASE_URL: ${{ vars.OPENCODE_URL || 'http://10.200200.3:4000' }}
+  OPENCODE_BASE_URL: ${{ vars.OPENCODE_BASE_URL || vars.OPENCODE_URL || 'http://10.200.200.3:4000' }}
   OPENCODE_USER:      ${{ vars.OPENCODE_USER || 'opencode' }}
   OPENCODE_SERVER_PASSWORD: ${{ secrets.OPENCODE_SERVER_PASSWORD }}
 

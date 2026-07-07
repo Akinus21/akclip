@@ -203,19 +203,17 @@ Auth: `-H "Authorization: token $GITHUB_TOKEN"`
 ## Bottle Building (rust/go only, when BREW_TAP_ENABLED=true)
 
 1. Build: `cargo build --release --target x86_64-unknown-linux-gnu` (and arm64)
-2. Create dir: `mkdir -p /tmp/bottles/$NAME/$VERSION/bin`
-3. Copy binary to that dir
-4. Pack: `tar czf /tmp/NAME-VERSION.x86_64.bottle.tar.gz -C /tmp/bottles/NAME/VERSION .`
-5. **Compute real shasums and capture them into variables — do not skip this
-   step or leave it as a bare `shasum` call with nothing done with the
-   output:**
+2. Create dir: `mkdir -p /tmp/bottles/$VERSION/bin`
+3. Copy binary: `cp target/release/$NAME /tmp/bottles/$VERSION/bin/`
+4. Pack from `/tmp/bottles`:
+   `tar czf /tmp/$NAME-$VERSION.x86_64.bottle.tar.gz -C /tmp/bottles .`
+   (This creates tarball with structure `0.1.1/bin/akclip` at root - version dir, not package dir)
+5. **Compute real shasums and capture them:**
 ```bash
-   X86_64_SHA=$(shasum -a 256 /tmp/NAME-VERSION.x86_64.bottle.tar.gz | cut -d' ' -f1)
-   ARM64_SHA=$(shasum -a 256 /tmp/NAME-VERSION.arm64.bottle.tar.gz | cut -d' ' -f1)
+   X86_64_SHA=$(shasum -a 256 /tmp/$NAME-$VERSION.x86_64.bottle.tar.gz | cut -d' ' -f1)
+   ARM64_SHA=$(shasum -a 256 /tmp/$NAME-$VERSION.arm64.bottle.tar.gz | cut -d' ' -f1)
 ```
-   Each must be exactly 64 lowercase hex characters (`[0-9a-f]{64}`). If
-   either variable doesn't match that pattern after computing it, stop —
-   do not proceed to the formula-update step with a bad value.
+   Each must be exactly 64 lowercase hex characters. If either fails, stop.
 6. Upload to release assets
 
 ---
