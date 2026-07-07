@@ -64,19 +64,19 @@ cat > /tmp/pipeline_prompt.md <<'PROMPT_EOF'
 You are the CI/CD orchestrator. opencode does everything — detect language, build, test, AI-fix failures, release, bottles, formula-update, PRs, tidy. The workflow YAML is just a thin bootstrap that runs this script.
 
 ## Environment
-__GITHUB_SERVER_URL__
-__GITHUB_REPOSITORY__
-__BOT_NAME__
-__BOT_EMAIL__
-__MAIN_BRANCH__
-__DEVOPS_BRANCH__
-__ISSUE_BRANCH_PREFIX__
-__BREW_TAP_ENABLED__
-__BREW_TAP_REPO__
-__BREW_TAP_BRANCH__
-__SOURCE_BIN_NAME__
-__OPENCODE_MODEL__
-__PLATFORM__
+GITHUB_SERVER_URL=GITHUB_SERVER_URL
+GITHUB_REPOSITORY=GITHUB_REPOSITORY
+BOT_NAME=BOT_NAME
+BOT_EMAIL=BOT_EMAIL
+MAIN_BRANCH=MAIN_BRANCH
+DEVOPS_BRANCH=DEVOPS_BRANCH
+ISSUE_BRANCH_PREFIX=ISSUE_BRANCH_PREFIX
+BREW_TAP_ENABLED=BREW_TAP_ENABLED
+BREW_TAP_REPO=BREW_TAP_REPO
+BREW_TAP_BRANCH=BREW_TAP_BRANCH
+SOURCE_BIN_NAME=SOURCE_BIN_NAME
+OPENCODE_MODEL=OPENCODE_MODEL
+PLATFORM=PLATFORM
 LANG=<detect this>
 BIN=<detect this>
 VERSION=<detect this>
@@ -342,14 +342,14 @@ CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o dist/$BIN .
 
 3. Create bottle directory structure:
 ```bash
-mkdir -p /tmp/bottles/$BOTTLE_NAME/bin
-cp dist/$BIN /tmp/bottles/$BOTTLE_NAME/bin/
+mkdir -p /tmp/bottles/$BOTTLE_NAME/$VERSION/bin
+cp dist/$BIN /tmp/bottles/$BOTTLE_NAME/$VERSION/bin/
 ```
 
 4. Pack bottles:
 ```bash
-tar czf /tmp/$BOTTLE_NAME-$VERSION.x86_64.bottle.tar.gz -C /tmp/bottles $BOTTLE_NAME
-tar czf /tmp/$BOTTLE_NAME-$VERSION.arm64.bottle.tar.gz -C /tmp/bottles $BOTTLE_NAME
+tar czf /tmp/$BOTTLE_NAME-$VERSION.x86_64.bottle.tar.gz -C /tmp/bottles $BOTTLE_NAME/$VERSION
+tar czf /tmp/$BOTTLE_NAME-$VERSION.arm64.bottle.tar.gz -C /tmp/bottles $BOTTLE_NAME/$VERSION
 ```
 
 5. Calculate shasums and CAPTURE them into variables — do not just print
