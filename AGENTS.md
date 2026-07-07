@@ -1,6 +1,6 @@
 # Pipeline Orchestration
 
-opencode is the CI/CD orchestrator. The workflow YAML is a thin bootstrap that runs this script; opencode does everything else.
+The Forgejo Actions workflow (`.forgejo/workflows/pipeline.yml`) handles CI/CD jobs. opencode acts as the orchestrator, receiving reports and fixing failures.
 
 ## Repo-Specific Instructions
 
@@ -12,7 +12,67 @@ opencode is the CI/CD orchestrator. The workflow YAML is a thin bootstrap that r
 
 - **Push** to `main`, `devops`, or `issue-*`
 - **Issues** with `bug` or `enhancement` label (opened or labeled)
-- **@forgejo-actions** mention in issue/PR comments
+
+---
+
+## CI Troubleshooting
+
+### Querying Workflow Status via API
+
+When debugging CI issues, poll the Forgejo API to check workflow run status:
+
+```bash
+curl -s -H "Authorization: token $GITHUB_TOKEN" \
+  "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/actions/runs?per_page=5"
+```
+
+Key insight: A workflow run may show `running`, `success`, `failure`, or `cancelled`. If a workflow shows `success` but you never received a report, investigate why the report step was skipped (check `continue-on-error` settings or step ordering).
+
+### Debug Output Strategy
+
+When CI reports are insufficient:
+1. Add `echo` statements at each step boundary to trace execution
+2. Use `tee /tmp/step.log` to capture command output to a file
+3. In failure reporter, cat the log files before calling the report script
+4. Use `$GITHUB_OUTPUT` to set step-level outputs for later steps to consume
+
+Example pattern:
+```bash
+- name: Step Name
+  run: |
+    echo "Step starting" > /tmp/step.log
+    command >> /tmp/step.log 2>&1
+    echo "Step done" >> /tmp/step.log
+```
+
+### Version Bumping Strategy
+
+When incrementing versions:
+1. **Fetch tags from remote first**: `git fetch origin main --tags`
+2. **Use `ls-remote` to check remote tags**: `git ls-remote --tags origin "v$VERSION"` - this queries the remote directly, avoiding issues with shallow clones where local tag objects exist but aren't actually reachable
+3. **Loop until finding a non-existent tag**:
+```bash
+while git ls-remote --tags origin "v$NEW_VERSION" 2>/dev/null | grep -q "v$NEW_VERSION"; do
+  PATCH=$((PATCH + 1))
+  NEW_VERSION="${MAJOR}.${MINOR}.$PATCH"
+done
+```
+
+### Release API Creates Tags
+
+The Forgejo Release API (`POST /releases`) automatically creates the tag on the remote. **Do NOT** push tags separately after creating a release - this will cause `! [rejected] tag -> tag (already exists)` errors.
+
+Correct sequence:
+1. Create release via API (creates tag remotely)
+2. Push only the branch: `git push origin HEAD:main`
+
+### Push Failures in Detached HEAD
+
+When checking out `$GITHUB_SHA` directly, you're in detached HEAD state. Use `HEAD:main` when pushing:
+```bash
+git push origin HEAD:main  # Correct
+git push origin main      # Wrong - refspec 'main' doesn't exist in detached HEAD
+```
 
 ---
 
