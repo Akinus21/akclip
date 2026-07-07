@@ -68,6 +68,8 @@ jobs:
           echo "=== Build verified successfully ==="
           echo "Commit: ${{ github.sha }}"
           echo "Message: ${{ github.event.commits[0].message }}"
+          echo "Reporting success to opencode session..."
+          .forgejo/scripts/report-to-opencode.sh "BUILD_SUCCESS" "${{ github.sha }}" "" ""
 
       - name: Report failure
         if: failure()
@@ -78,6 +80,8 @@ jobs:
           tail -50 /tmp/build.log
           echo "Test log:"
           tail -50 /tmp/test.log
+          echo "Reporting failure to opencode session..."
+          .forgejo/scripts/report-to-opencode.sh "BUILD_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
 
   # ==========================================================================
   # ORCHESTRATE JOB: Full CI/CD pipeline
