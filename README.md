@@ -121,3 +121,4 @@ test
 test7
 test8
 trigger build
+test report script
