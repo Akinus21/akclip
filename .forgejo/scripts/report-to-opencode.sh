@@ -10,6 +10,7 @@ TEST_LOG="${4:-}"
 PUSH_LOG="${5:-}"
 
 BASE="${OPENCODE_BASE_URL:-http://10.200.200.3:4000}"
+BASE=$(echo "$BASE" | tr -d ' ')
 AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
 
 echo "=== REPORTING $REASON ==="

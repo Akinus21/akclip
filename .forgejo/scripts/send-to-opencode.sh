@@ -7,6 +7,7 @@ set -euo pipefail
 FILE_PATH="$1"
 
 BASE="${OPENCODE_BASE_URL:-http://10.200.200.3:4000}"
+BASE=$(echo "$BASE" | tr -d ' ')
 AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
 
 TARGET_TITLE="Forgejo Pipeline: akclip"
