@@ -45,15 +45,16 @@ jobs:
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          token: ${{ github.token }}
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
+      # Checkout using git directly instead of actions/checkout
+      - name: Checkout
+        run: |
+          echo "Checking out $GITHUB_REF to $GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git init
+          git remote add origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
+          git fetch origin "$GITHUB_REF" --depth=1
+          git checkout "$GITHUB_SHA"
+          git log --oneline -3
 
       - name: Build
         run: cargo build --release 2>&1 | tee /tmp/build.log | tail -20
@@ -87,15 +88,16 @@ jobs:
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          token: ${{ github.token }}
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
+      # Checkout using git directly instead of actions/checkout
+      - name: Checkout
+        run: |
+          echo "Checking out $GITHUB_REF to $GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git init
+          git remote add origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
+          git fetch origin "$GITHUB_REF" --depth=1
+          git checkout "$GITHUB_SHA"
+          git log --oneline -3
 
       # --- Git identity ---
       - name: Configure git identity
