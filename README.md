@@ -111,7 +111,8 @@ MIT
 # devops trigger
 # devops trigger 2
 # trigger pipeline
->>>>>>> origin/main
-# trigger
-trigger
-test-1783197179
+Devops verify test
+Devops test after fix
+Verify test 2
+Verify test 3
+Verify test 4

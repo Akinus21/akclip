@@ -12,6 +12,7 @@ The Forgejo Actions workflow (`.forgejo/workflows/pipeline.yml`) handles CI/CD j
 
 - **Push** to `main`, `devops`, or `issue-*`
 - **Issues** with `bug` or `enhancement` label (opened or labeled)
+- **@forgejo-actions** mention in issue/PR comments
 
 ---
 
@@ -73,6 +74,9 @@ When checking out `$GITHUB_SHA` directly, you're in detached HEAD state. Use `HE
 git push origin HEAD:main  # Correct
 git push origin main      # Wrong - refspec 'main' doesn't exist in detached HEAD
 ```
+=======
+- **@forgejo-actions** mention in issue/PR comments
+>>>>>>> origin/devops
 
 ---
 
