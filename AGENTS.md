@@ -15,6 +15,257 @@ The Forgejo Actions workflow (`.forgejo/workflows/pipeline.yml`) handles CI/CD j
 
 ---
 
+## Architecture Overview
+
+The CI pipeline consists of:
+1. **Forgejo Actions** (`.forgejo/workflows/pipeline.yml`) - runs builds/tests/releases
+2. **Report Script** (`.forgejo/scripts/report-to-opencode.sh`) - sends results to opencode
+3. **opencode session** - receives reports and orchestrates fixes
+
+```
+┌─────────────┐    push     ┌──────────────┐
+│   devops    │ ──────────► │   Forgejo    │
+│   branch    │             │   Actions     │
+└─────────────┘             └──────┬───────┘
+                                  │ report
+                                  ▼
+                           ┌──────────────┐
+                           │  opencode    │
+                           │  session     │
+                           │ "Forgejo     │
+                           │ Pipeline: X"  │
+                           └──────────────┘
+```
+
+---
+
+## Setting Up a New Repo
+
+### Key Principle: Only success() OR failure(), Never always() as Fallback
+
+The most critical lesson: **Never use `if: always()` as a "fallback"** when you also have `if: success()` or `if: failure()` on other steps. This causes duplicate reports.
+
+Bad (causes duplicates):
+```yaml
+- name: Report success
+  if: success()
+  run: report.sh "SUCCESS"
+- name: Always report  # WRONG: fires even when success() = true
+  if: always()
+  run: report.sh "COMPLETE"
+```
+
+Good (no duplicates):
+```yaml
+- name: Report success
+  if: success()
+  run: report.sh "SUCCESS"
+- name: Report failure
+  if: failure()
+  run: report.sh "FAILURE"
+```
+
+### 1. Required Files
+
+```
+.forgejo/
+  workflows/
+    pipeline.yml        # Main CI workflow
+  scripts/
+    report-to-opencode.sh  # Reports to opencode session
+    send-to-opencode.sh   # Sends files/issues to opencode
+```
+
+### 2. Workflow Jobs
+
+**verify job** (on push to devops):
+- Build + Test
+- Reports: `VERIFY_SUCCESS` or `VERIFY_FAILURE`
+
+**orchestrate job** (on push to main):
+- Build + Test + Version Bump + Release + Push
+- Reports: `RELEASE_SUCCESS` or `ORCH_FAILURE`
+
+**handle-issue job** (on issues with bug/enhancement):
+- Reports issue to opencode session
+
+### 3. Report Script Requirements
+
+The report script MUST:
+- Use `if: success()` and `if: failure()` - NOT `if: always()` as fallback
+- **Never use `always()` alongside success/failure** - this causes duplicate reports
+- Exit 0 always (don't fail CI if reporting fails)
+- Use temp files for JSON payload (avoids shell expansion issues)
+- Trim trailing whitespace from BASE URL
+
+### 4. Session Name Convention
+
+Format: `Forgejo Pipeline: {repo-name}`
+
+The report script searches for a session with this title.
+
+---
+
+## Report Script Template
+
+```bash
+#!/usr/bin/env bash
+# report-to-opencode.sh — Reports CI results to the opencode agent
+
+REASON="${1:-}"
+SHA="${2:-}"
+BUILD_LOG="${3:-}"
+TEST_LOG="${4:-}"
+PUSH_LOG="${5:-}"
+
+BASE=$(echo "${OPENCODE_BASE_URL:-http://10.200.200.3:4000}" | tr -d ' \t\n\r')
+AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
+TARGET_TITLE="Forgejo Pipeline: akclip"
+JOB_URL="${GITHUB_SERVER_URL:-https://forge.akinus21.com}/akinus/akclip/actions/runs/${GITHUB_RUN_ID:-unknown}"
+
+# Find session with retry
+SESSION_ID=""
+for i in 1 2 3 4 5; do
+    SESSIONS=$(curl -s --connect-timeout 10 -u "$AUTH" "$BASE/session")
+    SESSION_ID=$(echo "$SESSIONS" | python3 -c "
+import sys, json
+try:
+    for s in json.load(sys.stdin):
+        if 'Forgejo Pipeline: akclip' in (s.get('title','') or ''):
+            print(s['id'])
+            break
+except: pass
+")
+    if [ -n "$SESSION_ID" ]; then
+        break
+    fi
+    sleep 2
+done
+
+if [ -z "$SESSION_ID" ]; then
+    exit 0
+fi
+
+# Build message to temp file
+if [[ "$REASON" == *"_SUCCESS"* ]]; then
+    echo "CI Success | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | Job: $JOB_URL | CI completed successfully" > /tmp/msg_text.txt
+else
+    echo "CI Failure | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | Job: $JOB_URL" > /tmp/msg_text.txt
+fi
+
+# Create JSON payload using Python
+python3 <<PYEOF
+import json
+with open('/tmp/msg_text.txt') as f:
+    text = f.read().strip()
+payload = {"parts": [{"type": "text", "text": text}]}
+with open('/tmp/opencode_payload.json', 'w') as f:
+    json.dump(payload, f)
+PYEOF
+
+# Send message
+curl -s --connect-timeout 15 -u "$AUTH" -X POST \
+    "$BASE/session/$SESSION_ID/message" \
+    -H 'Content-Type: application/json' \
+    --data-binary @/tmp/opencode_payload.json
+
+exit 0
+```
+
+---
+
+## Critical Lessons Learned
+
+### always() Causes Duplicate Reports
+
+**Problem**: Using `if: always()` as a "fallback" alongside `if: success()` and `if: failure()` causes duplicate reports because all conditions fire when the job succeeds.
+
+**Wrong pattern**:
+```yaml
+- name: Report success
+  if: success()
+  run: report.sh "SUCCESS"
+
+- name: Always report  # DANGER: fires even when success() is true
+  if: always()
+  run: report.sh "COMPLETE"
+```
+
+**Correct pattern** - use only one:
+```yaml
+- name: Report success
+  if: success()
+  run: report.sh "SUCCESS"
+
+- name: Report failure
+  if: failure()
+  run: report.sh "FAILURE"
+```
+
+### Curl Exit Code 3 with Temp Files
+
+**Problem**: `curl` can fail with exit code 3 (malformed URL) when using complex shell variable expansion in the URL, especially with `--data-binary @file` patterns.
+
+**Solution**: Write JSON payload to a temp file using Python, then use `--data-binary @/tmp/payload.json`:
+
+```bash
+python3 <<PYEOF
+import json
+with open('/tmp/msg_text.txt') as f:
+    text = f.read().strip()
+payload = {"parts": [{"type": "text", "text": text}]}
+with open('/tmp/opencode_payload.json', 'w') as f:
+    json.dump(payload, f)
+PYEOF
+
+curl -s --connect-timeout 15 -u "$AUTH" -X POST \
+    "$BASE/session/$SESSION_ID/message" \
+    -H 'Content-Type: application/json' \
+    --data-binary @/tmp/opencode_payload.json
+```
+
+### URL Trimming
+
+**Problem**: Trailing whitespace in BASE URL causes curl to fail with exit code 3.
+
+**Solution**: Always trim whitespace:
+```bash
+BASE=$(echo "${OPENCODE_BASE_URL:-http://10.200.200.3:4000}" | tr -d ' \t\n\r')
+```
+
+### Session Lookup Retry Pattern
+
+The session may not be immediately available after CI starts. Use a retry loop:
+```bash
+for i in 1 2 3 4 5; do
+    SESSIONS=$(curl -s --connect-timeout 10 -u "$AUTH" "$BASE/session")
+    SESSION_ID=$(echo "$SESSIONS" | python3 -c "...")
+    if [ -n "$SESSION_ID" ]; then
+        break
+    fi
+    sleep 2
+done
+```
+
+### Verify Sync Before Merging
+
+When merging fix commits from main to devops, first fetch and verify:
+```bash
+git fetch origin
+git merge origin/main --no-edit
+git push origin devops
+```
+
+Then separately merge to main:
+```bash
+git checkout main
+git pull --ff-only
+git merge origin/devops --no-edit
+git push origin main
+```
+
+---
+
 ## CI Troubleshooting
 
 ### Querying Workflow Status via API
@@ -44,6 +295,23 @@ Example pattern:
     command >> /tmp/step.log 2>&1
     echo "Step done" >> /tmp/step.log
 ```
+
+### If Reports Are Not Reaching opencode
+
+1. Check workflow run status via API to confirm it succeeded
+2. Verify session exists with correct title ("Forgejo Pipeline: {repo}")
+3. Check curl exit codes - exit code 3 = URL malformed
+4. Check BASE URL has no trailing whitespace
+5. Use `tee /tmp/send.log` to capture curl output for debugging
+
+### Report Reasons Reference
+
+| Reason | When | From Job |
+|--------|------|----------|
+| `VERIFY_SUCCESS` | Build/test pass | verify |
+| `VERIFY_FAILURE` | Build/test fail | verify |
+| `RELEASE_SUCCESS` | Build/test/release pass | orchestrate |
+| `ORCH_FAILURE` | Build/test/release fail | orchestrate |
 
 ### Version Bumping Strategy
 
