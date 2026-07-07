@@ -28,8 +28,8 @@ except: pass
 " 2>/dev/null)
 
 if [ -z "$SESSION_ID" ]; then
-    echo "ERROR: Could not find session"
-    exit 1
+    echo "WARNING: Could not find session, skipping report"
+    exit 0
 fi
 
 echo "Found session: $SESSION_ID"
