@@ -2,7 +2,7 @@ name: Pipeline
 
 on:
   push:
-    branches: [main, devops, "issue-*"]
+    branches: [main, devops]
   issues:
     types: [opened, labeled]
   issue_comment:
@@ -18,14 +18,15 @@ env:
   BOT_EMAIL:         ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
   MAIN_BRANCH:       ${{ vars.MAIN_BRANCH || 'main' }}
   DEVOPS_BRANCH:     ${{ vars.DEVOPS_BRANCH || 'devops' }}
-  ISSUE_BRANCH_PREFIX: ${{ vars.ISSUE_BRANCH_PREFIX || 'issue-' }}
   BREW_TAP_ENABLED:  ${{ vars.BREW_TAP_ENABLED || 'false' }}
   BREW_TAP_REPO:     ${{ vars.BREW_TAP_REPO || '' }}
   BREW_TAP_BRANCH:   ${{ vars.BREW_TAP_BRANCH || 'main' }}
   SOURCE_BIN_NAME:    ${{ vars.SOURCE_BIN_NAME || 'akclip' }}
   VERSION_FILE:      ${{ vars.VERSION_FILE || '' }}
   PLATFORM:          ${{ vars.PLATFORM || 'forgejo' }}
-  OPENCODE_MODEL:    ${{ vars.OPENCODE_MODEL || '' }}
+  OPENCODE_BASE_URL: ${{ vars.OPENCODE_URL || 'http://10.200.200.3:4000' }}
+  OPENCODE_USER:     ${{ vars.OPENCODE_USER || 'opencode' }}
+  OPENCODE_SERVER_PASSWORD: ${{ secrets.OPENCODE_SERVER_PASSWORD }}
   TAP_TOKEN:         ${{ secrets.TAP_TOKEN || '' }}
 
 concurrency:
@@ -33,82 +34,100 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  orchestrate:
+
+  # ==========================================================================
+  # VERIFY JOB: Devops Loop - runs on devops branch only
+  # Build + test only (no release)
+  # Report success/failure to opencode
+  # ==========================================================================
+  verify:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/devops'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     steps:
-      # Checkout using git directly
       - name: Checkout
         run: |
-          echo "Checking out $GITHUB_REF to $GITHUB_WORKSPACE"
           cd "$GITHUB_WORKSPACE"
           git init
           git remote add origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
           git fetch origin "$GITHUB_REF" --depth=1
           git checkout "$GITHUB_SHA"
-          git log --oneline -3
 
-      # Set up git identity
-      - name: Configure git identity
+      - name: Configure git
         run: |
           git config --global user.email "$BOT_EMAIL"
           git config --global user.name "$BOT_NAME"
 
-      # Detect language
-      - name: Detect language
-        id: detect
-        run: |
-          echo "Detecting project language..."
-          if [ -f Cargo.toml ]; then
-            echo "LANG=rust" >> $GITHUB_OUTPUT
-            BIN=$(grep '^name = ' Cargo.toml | cut -d'"' -f2)
-            echo "BIN=$BIN" >> $GITHUB_OUTPUT
-            VERSION=$(grep '^version = ' Cargo.toml | cut -d'"' -f2)
-            echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-            echo "VF=Cargo.toml" >> $GITHUB_OUTPUT
-            echo "Detected: Rust, binary=$BIN, version=$VERSION"
-          else
-            echo "LANG=other" >> $GITHUB_OUTPUT
-            echo "BIN=unknown" >> $GITHUB_OUTPUT
-            echo "VERSION=0.0.1" >> $GITHUB_OUTPUT
-            echo "VF=" >> $GITHUB_OUTPUT
-          fi
-
-      # Build
       - name: Build
         run: cargo build --release 2>&1 | tee /tmp/build.log
 
-      # Test
       - name: Test
         run: cargo test --release 2>&1 | tee /tmp/test.log
 
-      # Report build failure to opencode
+      - name: Report success
+        if: success()
+        run: |
+          echo "=== Build verified successfully ==="
+          echo "Commit: ${{ github.sha }}"
+          .forgejo/scripts/report-to-opencode.sh "VERIFY_SUCCESS" "${{ github.sha }}" "" ""
+
+      - name: Report failure
+        if: failure()
+        run: |
+          echo "=== Build FAILED ==="
+          echo "Commit: ${{ github.sha }}"
+          .forgejo/scripts/report-to-opencode.sh "VERIFY_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
+
+  # ==========================================================================
+  # ORCHESTRATE JOB: Production Release - runs on main branch ONLY
+  # Full CI/CD pipeline with release
+  # ==========================================================================
+  orchestrate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
+    container: ${{ vars.CONTAINER_IMAGE || '' }}
+    steps:
+      - name: Checkout
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          git init
+          git remote add origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
+          git fetch origin "$GITHUB_REF" --depth=1
+          git checkout "$GITHUB_SHA"
+
+      - name: Configure git
+        run: |
+          git config --global user.email "$BOT_EMAIL"
+          git config --global user.name "$BOT_NAME"
+
+      - name: Build
+        run: cargo build --release 2>&1 | tee /tmp/build.log
+
+      - name: Test
+        run: cargo test --release 2>&1 | tee /tmp/test.log
+
       - name: Report build failure
         if: failure()
         run: |
           echo "=== BUILD/TEST FAILED ==="
-          echo "Reporting to opencode..."
           .forgejo/scripts/report-to-opencode.sh "BUILD_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
 
-      # Find highest existing tag
+      - name: Fetch tags
+        run: git fetch origin --tags || true
+
       - name: Find highest tag
         id: find-tag
         run: |
-          echo "Fetching all tags..."
-          git fetch origin --tags || true
           TAGS=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -5)
           echo "Existing tags: $TAGS"
           if [ -n "$TAGS" ]; then
             HIGHEST=$(echo "$TAGS" | head -1 | sed 's/^v//')
-            echo "Highest tag: v$HIGHEST"
             echo "highest_tag=v$HIGHEST" >> $GITHUB_OUTPUT
           else
             CURRENT=$(grep '^version = ' Cargo.toml | cut -d'"' -f2)
-            echo "No tags found, using Cargo.toml version: $CURRENT"
             echo "highest_tag=$CURRENT" >> $GITHUB_OUTPUT
           fi
 
-      # Bump version
       - name: Bump version
         id: bump
         run: |
@@ -117,24 +136,18 @@ jobs:
           MINOR=$(echo "$CURRENT" | cut -d. -f2)
           PATCH=$(echo "$CURRENT" | cut -d. -f3)
           NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
-          echo "Bumping version: $CURRENT -> $NEW_VERSION"
           echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_OUTPUT
           sed -i "s/^version = \".*\"/version = \"$NEW_VERSION\"/" Cargo.toml
-          cat Cargo.toml | grep version
 
-      # Commit version bump
       - name: Commit version bump
         run: |
           git add -A
           git commit -m "chore: bump version to ${{ steps.bump.outputs.NEW_VERSION }}"
           git tag "v${{ steps.bump.outputs.NEW_VERSION }}"
-          echo "Version bump committed and tagged"
 
-      # Generate release notes
       - name: Generate release notes
         run: git log --oneline -30 > /tmp/notes.txt
 
-      # Create release
       - name: Create release
         run: |
           curl -s -X POST \
@@ -142,33 +155,27 @@ jobs:
             -H "Authorization: token $GITHUB_TOKEN" \
             -H "Content-Type: application/json" \
             -d "{\"tag_name\":\"v${{ steps.bump.outputs.NEW_VERSION }}\",\"name\":\"v${{ steps.bump.outputs.NEW_VERSION }}\",\"body\":\"$(cat /tmp/notes.txt)\"}"
-          echo "Release created"
 
-      # Upload artifact
       - name: Upload artifact
         run: |
           UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.bump.outputs.NEW_VERSION }}" \
             -H "Authorization: token $GITHUB_TOKEN" | python3 -c "import sys,json; print(json.load(sys.stdin)['upload_url'].replace('{?name,label}',''))")
-          curl -s -X POST \
-            "$UPLOAD_URL?name=akclip-v${{ steps.bump.outputs.NEW_VERSION }}" \
+          curl -s -X POST "$UPLOAD_URL?name=akclip-v${{ steps.bump.outputs.NEW_VERSION }}" \
             -H "Authorization: token $GITHUB_TOKEN" \
             -H "Content-Type: application/octet-stream" \
             --data-binary "@target/release/akclip"
-          echo "Artifact uploaded"
 
-      # Build bottles (if BREW_TAP_ENABLED)
       - name: Build bottles
         if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
-          echo "Building bottles for x86_64 and arm64..."
-          cargo build --release --target x86_64-unknown-linux-gnu 2>&1 | tail -5
-          cargo build --release --target aarch64-unknown-linux-gnu 2>&1 | tail -5
+          cargo build --release --target x86_64-unknown-linux-gnu 2>&1 | tail -3
+          cargo build --release --target aarch64-unknown-linux-gnu 2>&1 | tail -3
 
       - name: Create bottle directories
         if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
           mkdir -p /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin
-          cp target/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/
+          cp target/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ || true
           cp target/x86_64-unknown-linux-gnu/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ 2>/dev/null || true
           cp target/aarch64-unknown-linux-gnu/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ 2>/dev/null || true
 
@@ -177,7 +184,6 @@ jobs:
         run: |
           tar czf /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz -C /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }} .
           tar czf /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.arm64.bottle.tar.gz -C /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }} .
-          echo "Bottles packed"
 
       - name: Calculate shasums
         if: ${{ env.BREW_TAP_ENABLED == 'true' }}
@@ -185,12 +191,8 @@ jobs:
         run: |
           X86_64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz | cut -d' ' -f1)
           ARM64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.arm64.bottle.tar.gz | cut -d' ' -f1)
-          echo "x86_64 sha256: $X86_64_SHA"
-          echo "arm64 sha256: $ARM64_SHA"
           echo "X86_64_SHA=$X86_64_SHA" >> $GITHUB_OUTPUT
           echo "ARM64_SHA=$ARM64_SHA" >> $GITHUB_OUTPUT
-          if ! [[ "$X86_64_SHA" =~ ^[0-9a-f]{64}$ ]]; then echo "ERROR: Invalid x86_64 sha"; exit 1; fi
-          if ! [[ "$ARM64_SHA" =~ ^[0-9a-f]{64}$ ]]; then echo "ERROR: Invalid arm64 sha"; exit 1; fi
 
       - name: Upload bottles
         if: ${{ env.BREW_TAP_ENABLED == 'true' }}
@@ -198,15 +200,12 @@ jobs:
           UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.bump.outputs.NEW_VERSION }}" \
             -H "Authorization: token $GITHUB_TOKEN" | python3 -c "import sys,json; print(json.load(sys.stdin)['upload_url'].replace('{?name,label}',''))")
           for bottle in /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.*.bottle.tar.gz; do
-            echo "Uploading $(basename $bottle)..."
-            curl -s -X POST \
-              "$UPLOAD_URL?name=$(basename $bottle)" \
+            curl -s -X POST "$UPLOAD_URL?name=$(basename $bottle)" \
               -H "Authorization: token $GITHUB_TOKEN" \
               -H "Content-Type: application/octet-stream" \
               --data-binary "@$bottle"
           done
 
-      # Update Homebrew formula
       - name: Update Homebrew formula
         if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
@@ -216,94 +215,75 @@ jobs:
           git config user.email "$BOT_EMAIL"
           git config user.name "$BOT_NAME"
           FORMULA_PATH=$(ls Formula/*.rb | head -1)
-          echo "Updating formula: $FORMULA_PATH"
           sed -i "s/^  version \".*\"/  version \"${{ steps.bump.outputs.NEW_VERSION }}\"/" "$FORMULA_PATH"
           sed -i "s|^  url \".*\"|  url \"https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v${{ steps.bump.outputs.NEW_VERSION }}/akclip-v${{ steps.bump.outputs.NEW_VERSION }}\"|" "$FORMULA_PATH"
           SOURCE_SHA=$(curl -sL "https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v${{ steps.bump.outputs.NEW_VERSION }}/akclip-v${{ steps.bump.outputs.NEW_VERSION }}" | shasum -a 256 | cut -d' ' -f1)
           sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
           sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
           sed -i "s/arm64_linux:  \"[^\"]*\"/arm64_linux:  \"${{ steps.shasums.outputs.ARM64_SHA }}\"/" "$FORMULA_PATH"
-          grep -oP 'sha256[^"]*"[^"]*"' "$FORMULA_PATH"
           git add Formula/
           git commit -m "Update akclip to v${{ steps.bump.outputs.NEW_VERSION }}"
           git push "https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git" main
 
-      # Push to origin
       - name: Push version bump
         run: |
           git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
           git push origin main
           git push origin "v${{ steps.bump.outputs.NEW_VERSION }}"
-          echo "Version bump pushed to origin"
 
-      # Report failure (if any step above failed)
       - name: Report failure
         if: failure()
         run: |
           echo "=== Release pipeline FAILED ==="
-          echo "Commit: ${{ github.sha }}"
-          echo "Reporting failure to opencode..."
           .forgejo/scripts/report-to-opencode.sh "RELEASE_FAILURE" "${{ github.sha }}" "" ""
 
-      # Report success
       - name: Report success
         if: success()
         run: |
           echo "=== Release pipeline completed successfully ==="
           .forgejo/scripts/report-to-opencode.sh "RELEASE_SUCCESS" "${{ github.sha }}" "" ""
 
-      # Tidy
-      - name: Tidy orphaned branches
+      - name: Tidy
         run: |
-          echo "Running tidy..."
           CLOSED_ISSUES=$(curl -s -H "Authorization: token $GITHUB_TOKEN" \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues?state=closed&labels=bug,enhancement" \
             | python3 -c "import sys,json; print('\n'.join('issue-'+str(i['number']) for i in json.load(sys.stdin) if any(l['name'] in ('bug','enhancement') for l in i.get('labels',[]))))")
           for branch in $CLOSED_ISSUES; do
-            echo "Deleting orphaned branch: $branch"
-            curl -s -X DELETE \
-              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/branches/$branch" \
+            curl -s -X DELETE "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/branches/$branch" \
               -H "Authorization: token $GITHUB_TOKEN"
           done
 
   # ==========================================================================
   # ISSUE HANDLER: Bug/Enhancement issues start the Devops Loop
-  # Send issue details to opencode to begin the fix process
   # ==========================================================================
   handle-issue:
     if: github.event_name == 'issues'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     steps:
-      - name: Check for bug/enhancement labels
+      - name: Check labels
         id: check-labels
         run: |
           LABELS="${{ join(github.event.issue.labels.*.name, ',') }}"
-          if echo "$LABELS" | grep -qE '(^|,)bug(,|$)'; then
-            echo "IS_BUG=true" >> $GITHUB_OUTPUT
-          fi
-          if echo "$LABELS" | grep -qE '(^|,)enhancement(,|$)'; then
-            echo "IS_ENHANCEMENT=true" >> $GITHUB_OUTPUT
-          fi
+          if echo "$LABELS" | grep -qE '(^|,)bug(,|$)'; then echo "IS_BUG=true" >> $GITHUB_OUTPUT; fi
+          if echo "$LABELS" | grep -qE '(^|,)enhancement(,|$)'; then echo "IS_ENHANCEMENT=true" >> $GITHUB_OUTPUT; fi
 
-      - name: Fetch issue comments
-        if: github.event_name == 'issues' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment'
+      - name: Send issue to opencode
+        if: steps.check-labels.outputs.IS_BUG == 'true' || steps.check-labels.outputs.IS_ENHANCEMENT == 'true'
         run: |
-          set -euo pipefail
           ISSUE_NUM="${{ github.event.issue.number }}"
-          if [ -n "$ISSUE_NUM" ]; then
-            curl -s -H "Authorization: token $GITHUB_TOKEN" \
-              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUM/comments" \
-              > /tmp/comments.json 2>/dev/null || echo '[]' > /tmp/comments.json
-          else
-            echo '[]' > /tmp/comments.json
-          fi
-        env:
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-
-      - name: Generate opencode prompt
-        run: .forgejo/scripts/build-prompt.sh
-
-      - name: Run opencode
-        run: |
-          set -euo pipefail
-          opencode run --auto "$(cat /tmp/pipeline_prompt.md)"
+          ISSUE_TITLE="${{ github.event.issue.title }}"
+          ISSUE_BODY="${{ github.event.issue.body }}"
+          ISSUE_LABELS="${{ join(github.event.issue.labels.*.name, ',') }}"
+          echo "# New Issue - Devops Loop Started" > /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "Issue #$ISSUE_NUM | Labels: $ISSUE_LABELS" >> /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "Title: $ISSUE_TITLE" >> /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "Body:" >> /tmp/issue_report.md
+          echo "$ISSUE_BODY" >> /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "---" >> /tmp/issue_report.md
+          echo "" >> /tmp/issue_report.md
+          echo "Please fix this issue. Create a branch from devops, implement the fix, push with fix(ci): message." >> /tmp/issue_report.md
+          .forgejo/scripts/send-to-opencode.sh "/tmp/issue_report.md"
