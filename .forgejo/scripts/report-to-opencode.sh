@@ -12,8 +12,8 @@ TEST_LOG="${4:-}"
 BASE="${OPENCODE_BASE_URL:-http://10.200.200.3:4000}"
 AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
 
-# Use the persistent orchestrate session
-SESSION_SLUG="project-${GITHUB_REPOSITORY:-}-orchestrate"
+# Use the persistent session - same session name used by orchestrate job
+SESSION_SLUG="Forgejo Pipeline: akclip"
 
 echo "Reporting $REASON to opencode session: $SESSION_SLUG"
 
