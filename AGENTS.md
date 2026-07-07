@@ -12,6 +12,7 @@ The Forgejo Actions workflow (`.forgejo/workflows/pipeline.yml`) handles CI/CD j
 
 - **Push** to `main` or `devops`
 - **Issues** with `bug` or `enhancement` label (opened or labeled)
+- **Issue comments** mentioning `@forgejo_bot`
 
 ---
 
@@ -89,7 +90,20 @@ Good (no duplicates):
 **handle-issue job** (on issues with bug/enhancement):
 - Reports issue to opencode session
 
-### 3. Report Script Requirements
+**handle-comment job** (on comments mentioning @forgejo_bot):
+- Reports comment + full issue context to opencode session
+
+### 3. Issue Author Notification
+
+After a successful release, the workflow automatically comments on issues that were fixed. Commit messages should reference issues using keywords:
+- `Closes #123`
+- `Fixes #123`
+- `Resolves #123`
+
+The workflow parses recent commits and posts a comment like:
+> ✅ **This issue has been addressed in release vX.Y.Z!** The fix has been released. Please test and let us know if it works for you. If you encounter any further problems, please comment here and @forgejo_bot will be notified.
+
+### 4. Report Script Requirements
 
 The report script MUST:
 - Use `if: success()` and `if: failure()` - NOT `if: always()` as fallback
