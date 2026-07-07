@@ -8,6 +8,37 @@ The Forgejo Actions workflow (`.forgejo/workflows/pipeline.yml`) handles CI/CD j
 
 ---
 
+## Quick Start for New Repos
+
+To set up this pipeline in a new repo:
+
+1. **Copy these files**:
+   - `.forgejo/workflows/pipeline.yml` - Main CI workflow
+   - `.forgejo/scripts/report-to-opencode.sh` - Reports CI results to opencode
+   - `.forgejo/scripts/send-to-opencode.sh` - Sends issues/comments to opencode
+
+2. **Set these repository variables** in Forgejo settings:
+   - `OPENCODE_BASE_URL` - Your opencode instance URL (e.g., `http://10.200.200.3:4000`)
+   - `OPENCODE_USER` - opencode username (usually `opencode`)
+   - `OPENCODE_URL` - Alternative variable name for base URL
+   - `BREW_TAP_ENABLED` - Set to `true` if using Homebrew
+   - `BREW_TAP_REPO` - Homebrew tap repo (e.g., `akinus/homebrew-akinus21-forge`)
+
+3. **Set these secrets** in Forgejo:
+   - `OPENCODE_SERVER_PASSWORD` - Password for opencode user
+   - `TAP_TOKEN` - Git token for pushing to homebrew tap
+
+4. **Create opencode session** with title `Forgejo Pipeline: {repo-name}` where `{repo-name}` matches your repo name
+
+5. **Key принцип**: Only use `if: success()` OR `if: failure()` - NEVER `if: always()` as fallback!
+
+6. **Homebrew bottles** (if applicable):
+   - Filename: `akclip-X.Y.Z.x86_64_linux.bottle.tar.gz` (note `_linux` suffix)
+   - Structure: `akclip/X.Y.Z/bin/akclip` (formula name as top-level directory)
+   - Permissions: `chmod +x` on binary before tarring
+
+---
+
 ## Triggers
 
 - **Push** to `main` or `devops`
@@ -621,3 +652,32 @@ end
 
 - `0` = success
 - `1` = unrecoverable / AI-fix exhausted
+
+---
+
+## Quick Reference
+
+### Posting Comments to Issues
+```bash
+curl -s -X POST "https://forge.akinus21.com/api/v1/repos/akinus/akclip/issues/73/comments" \
+  -H "Authorization: token $GITHUB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"body": "Your comment here"}'
+```
+
+### Posting Comments as Bot
+The bot user that posts comments is configured via `BOT_NAME` and `BOT_EMAIL` variables. Make sure the bot account has permission to comment on issues.
+
+### Homebrew Bottle Checklist
+- [ ] Filename ends with `.x86_64_linux.bottle.tar.gz`
+- [ ] Tarball structure: `{formula}/{version}/bin/{binary}`
+- [ ] Binary has executable permissions (`chmod +x`)
+- [ ] SHA256 matches between formula and actual bottle
+
+### Version Bumping
+The workflow auto-increments version by:
+1. Fetching tags from remote
+2. Finding highest existing version
+3. Incrementing patch number
+4. Checking remote doesn't already have that tag
+5. Creating release with that version
