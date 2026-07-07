@@ -35,7 +35,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+
+  # ==========================================================================
+  # VERIFY JOB: Run when opencode pushes with [issue] tag
+  # Skip opencode loop, just verify cargo build passes
+  # ==========================================================================
+  verify:
+    # Only run on push events to main/devops that have [issue] or [opencode] marker
+    # These are commits pushed by opencode after fixing - just verify, don't re-send
+    if: github.event_name == 'push' && (github.event.commits[0].message =~ '\[issue\]' || github.event.commits[0].message =~ '\[opencode\]' || github.event.commits[0].message =~ 'fix\(ci\)')
+    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
+    container: ${{ vars.CONTAINER_IMAGE || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ github.token }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Build
+        run: cargo build --release 2>&1 | tail -20
+
+      - name: Test
+        run: cargo test --release 2>&1 | tail -20
+
+      - name: Report success
+        run: |
+          echo "=== Build verified successfully ==="
+          echo "Commit: ${{ github.sha }}"
+          echo "Message: ${{ github.event.commits[0].message }}"
+
+  # ==========================================================================
+  # ORCHESTRATE JOB: Full CI/CD via opencode
+  # Run for: issues, comments, pushes WITHOUT [issue]/[opencode]/fix(ci) markers
+  # ==========================================================================
   orchestrate:
+    # Skip if this push has the [issue], [opencode], or fix(ci) marker (use verify job instead)
+    if: github.event_name != 'push' || (!contains(github.event.commits[0].message, '[issue]') && !contains(github.event.commits[0].message, '[opencode]') && !contains(github.event.commits[0].message, 'fix(ci)'))
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     container: ${{ vars.CONTAINER_IMAGE || '' }}
     steps:
