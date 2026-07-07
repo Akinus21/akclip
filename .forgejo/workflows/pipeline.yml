@@ -317,10 +317,22 @@ jobs:
   # Send issue details to opencode to begin the fix process
   # ==========================================================================
   handle-issue:
-    if: github.event_name == 'issues' && (contains(github.event.issue.labels.*.name, 'bug') || contains(github.event.issue.labels.*.name, 'enhancement'))
+    if: github.event_name == 'issues'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     steps:
+      - name: Check for bug/enhancement labels
+        id: check-labels
+        run: |
+          LABELS="${{ join(github.event.issue.labels.*.name, ',') }}"
+          if echo "$LABELS" | grep -qE '(^|,)bug(,|$)'; then
+            echo "IS_BUG=true" >> $GITHUB_OUTPUT
+          fi
+          if echo "$LABELS" | grep -qE '(^|,)enhancement(,|$)'; then
+            echo "IS_ENHANCEMENT=true" >> $GITHUB_OUTPUT
+          fi
+
       - name: Fetch issue comments
+        if: steps.check-labels.outputs.IS_BUG == 'true' || steps.check-labels.outputs.IS_ENHANCEMENT == 'true'
         run: |
           set -euo pipefail
           ISSUE_NUM="${{ github.event.issue.number }}"
@@ -329,6 +341,7 @@ jobs:
             > /tmp/comments.json 2>/dev/null || echo '[]' > /tmp/comments.json
 
       - name: Send issue to opencode
+        if: steps.check-labels.outputs.IS_BUG == 'true' || steps.check-labels.outputs.IS_ENHANCEMENT == 'true'
         run: |
           ISSUE_TITLE="${{ github.event.issue.title }}"
           ISSUE_BODY="${{ github.event.issue.body }}"
