@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "akclip"
-version = "0.0.99"
+version = "0.1.4"
 dependencies = [
  "base64",
  "env_logger",
