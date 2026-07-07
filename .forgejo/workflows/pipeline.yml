@@ -22,8 +22,6 @@ env:
   BREW_TAP_REPO:     ${{ vars.BREW_TAP_REPO || '' }}
   BREW_TAP_BRANCH:   ${{ vars.BREW_TAP_BRANCH || 'main' }}
   SOURCE_BIN_NAME:    ${{ vars.SOURCE_BIN_NAME || 'akclip' }}
-  VERSION_FILE:      ${{ vars.VERSION_FILE || '' }}
-  PLATFORM:          ${{ vars.PLATFORM || 'forgejo' }}
   OPENCODE_BASE_URL: ${{ vars.OPENCODE_URL || 'http://10.200.200.3:4000' }}
   OPENCODE_USER:     ${{ vars.OPENCODE_USER || 'opencode' }}
   OPENCODE_SERVER_PASSWORD: ${{ secrets.OPENCODE_SERVER_PASSWORD }}
@@ -37,8 +35,6 @@ jobs:
 
   # ==========================================================================
   # VERIFY JOB: Devops Loop - runs on devops branch only
-  # Build + test only (no release)
-  # Report success/failure to opencode
   # ==========================================================================
   verify:
     if: github.event_name == 'push' && github.ref == 'refs/heads/devops'
@@ -47,11 +43,13 @@ jobs:
     steps:
       - name: Checkout
         run: |
+          echo "VERIFY: Starting checkout"
           cd "$GITHUB_WORKSPACE"
           git init
           git remote add origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
           git fetch origin "$GITHUB_REF" --depth=1
           git checkout "$GITHUB_SHA"
+          echo "VERIFY: Checkout done"
 
       - name: Configure git
         run: |
@@ -59,28 +57,31 @@ jobs:
           git config --global user.name "$BOT_NAME"
 
       - name: Build
-        run: cargo build --release 2>&1 | tee /tmp/build.log
+        run: |
+          echo "VERIFY: Starting build"
+          cargo build --release 2>&1 | tee /tmp/build.log
+          echo "VERIFY: Build done"
 
       - name: Test
-        run: cargo test --release 2>&1 | tee /tmp/test.log
+        run: |
+          echo "VERIFY: Starting test"
+          cargo test --release 2>&1 | tee /tmp/test.log
+          echo "VERIFY: Test done"
 
       - name: Report success
         if: success()
         run: |
-          echo "=== Build verified successfully ==="
-          echo "Commit: ${{ github.sha }}"
+          echo "VERIFY: Success"
           .forgejo/scripts/report-to-opencode.sh "VERIFY_SUCCESS" "${{ github.sha }}" "" ""
 
       - name: Report failure
         if: failure()
         run: |
-          echo "=== Build FAILED ==="
-          echo "Commit: ${{ github.sha }}"
+          echo "VERIFY: Failure"
           .forgejo/scripts/report-to-opencode.sh "VERIFY_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
 
   # ==========================================================================
-  # ORCHESTRATE JOB: Production Release - runs on main branch ONLY
-  # Full CI/CD pipeline with release
+  # ORCHESTRATE JOB: Production Release - runs on main branch only
   # ==========================================================================
   orchestrate:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -89,11 +90,14 @@ jobs:
     steps:
       - name: Checkout
         run: |
+          echo "ORCH: Starting checkout"
           cd "$GITHUB_WORKSPACE"
           git init
           git remote add origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
           git fetch origin "$GITHUB_REF" --depth=1
           git checkout "$GITHUB_SHA"
+          echo "ORCH: Checkout done"
+          ls -la
 
       - name: Configure git
         run: |
@@ -101,25 +105,34 @@ jobs:
           git config --global user.name "$BOT_NAME"
 
       - name: Build
-        run: cargo build --release 2>&1 | tee /tmp/build.log
+        run: |
+          echo "ORCH: Starting build"
+          cargo build --release 2>&1 | tee /tmp/build.log
+          echo "ORCH: Build done"
 
       - name: Test
-        run: cargo test --release 2>&1 | tee /tmp/test.log
+        run: |
+          echo "ORCH: Starting test"
+          cargo test --release 2>&1 | tee /tmp/test.log
+          echo "ORCH: Test done"
 
       - name: Report build failure
         if: failure()
         run: |
-          echo "=== BUILD/TEST FAILED ==="
+          echo "ORCH: Build/Test failed"
           .forgejo/scripts/report-to-opencode.sh "BUILD_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
 
       - name: Fetch tags
-        run: git fetch origin --tags || true
+        run: |
+          echo "ORCH: Fetching tags"
+          git fetch origin --tags || true
 
       - name: Find highest tag
         id: find-tag
         run: |
+          echo "ORCH: Finding highest tag"
           TAGS=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -5)
-          echo "Existing tags: $TAGS"
+          echo "Tags found: $TAGS"
           if [ -n "$TAGS" ]; then
             HIGHEST=$(echo "$TAGS" | head -1 | sed 's/^v//')
             echo "highest_tag=v$HIGHEST" >> $GITHUB_OUTPUT
@@ -127,10 +140,12 @@ jobs:
             CURRENT=$(grep '^version = ' Cargo.toml | cut -d'"' -f2)
             echo "highest_tag=$CURRENT" >> $GITHUB_OUTPUT
           fi
+          echo "ORCH: Using version ${{ steps.find-tag.outputs.highest_tag }}"
 
       - name: Bump version
         id: bump
         run: |
+          echo "ORCH: Bumping version"
           CURRENT="${{ steps.find-tag.outputs.highest_tag }}"
           MAJOR=$(echo "$CURRENT" | cut -d. -f1)
           MINOR=$(echo "$CURRENT" | cut -d. -f2)
@@ -138,19 +153,24 @@ jobs:
           NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
           echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_OUTPUT
           sed -i "s/^version = \".*\"/version = \"$NEW_VERSION\"/" Cargo.toml
+          echo "ORCH: New version: $NEW_VERSION"
 
       - name: Commit version bump
         run: |
+          echo "ORCH: Committing"
           git add -A
           git commit -m "chore: bump version to ${{ steps.bump.outputs.NEW_VERSION }}"
           git tag "v${{ steps.bump.outputs.NEW_VERSION }}"
 
       - name: Generate release notes
-        run: git log --oneline -30 > /tmp/notes.txt
+        run: |
+          echo "ORCH: Generating notes"
+          git log --oneline -30 > /tmp/notes.txt
 
       - name: Create release
         run: |
-          NOTES=$(cat /tmp/notes.txt | python3 -c "import sys,json; print(json.dumps(sys.stdin.read()))")
+          echo "ORCH: Creating release"
+          NOTES=$(python3 -c "import sys; print(repr(sys.stdin.read()))" < /tmp/notes.txt)
           curl -s -X POST \
             "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: token $GITHUB_TOKEN" \
@@ -159,6 +179,7 @@ jobs:
 
       - name: Upload artifact
         run: |
+          echo "ORCH: Uploading artifact"
           UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.bump.outputs.NEW_VERSION }}" \
             -H "Authorization: token $GITHUB_TOKEN" | python3 -c "import sys,json; print(json.load(sys.stdin)['upload_url'].replace('{?name,label}',''))")
           curl -s -X POST "$UPLOAD_URL?name=akclip-v${{ steps.bump.outputs.NEW_VERSION }}" \
@@ -169,6 +190,7 @@ jobs:
       - name: Build bottles
         if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
+          echo "ORCH: Building bottles"
           cargo build --release --target x86_64-unknown-linux-gnu 2>&1 | tail -3
           cargo build --release --target aarch64-unknown-linux-gnu 2>&1 | tail -3
 
@@ -228,6 +250,7 @@ jobs:
 
       - name: Push version bump
         run: |
+          echo "ORCH: Pushing to origin"
           git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
           git push origin main
           git push origin "v${{ steps.bump.outputs.NEW_VERSION }}"
@@ -235,13 +258,13 @@ jobs:
       - name: Report failure
         if: failure()
         run: |
-          echo "=== Release pipeline FAILED ==="
+          echo "ORCH: Pipeline failed"
           .forgejo/scripts/report-to-opencode.sh "RELEASE_FAILURE" "${{ github.sha }}" "" ""
 
       - name: Report success
         if: success()
         run: |
-          echo "=== Release pipeline completed successfully ==="
+          echo "ORCH: Pipeline success"
           .forgejo/scripts/report-to-opencode.sh "RELEASE_SUCCESS" "${{ github.sha }}" "" ""
 
       - name: Tidy
@@ -283,8 +306,4 @@ jobs:
           echo "" >> /tmp/issue_report.md
           echo "Body:" >> /tmp/issue_report.md
           echo "$ISSUE_BODY" >> /tmp/issue_report.md
-          echo "" >> /tmp/issue_report.md
-          echo "---" >> /tmp/issue_report.md
-          echo "" >> /tmp/issue_report.md
-          echo "Please fix this issue. Create a branch from devops, implement the fix, push with fix(ci): message." >> /tmp/issue_report.md
           .forgejo/scripts/send-to-opencode.sh "/tmp/issue_report.md"
