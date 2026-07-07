@@ -291,6 +291,15 @@ jobs:
           git push origin "v${{ steps.bump.outputs.NEW_VERSION }}"
           echo "Version bump pushed to origin"
 
+      # Report failure (if any step above failed)
+      - name: Report failure
+        if: failure()
+        run: |
+          echo "=== Release pipeline FAILED ==="
+          echo "Commit: ${{ github.sha }}"
+          echo "Reporting failure to opencode..."
+          .forgejo/scripts/report-to-opencode.sh "RELEASE_FAILURE" "${{ github.sha }}" "" ""
+
       # Report success
       - name: Report success
         if: success()
