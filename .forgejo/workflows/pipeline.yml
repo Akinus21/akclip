@@ -103,6 +103,7 @@ jobs:
         id: version
         run: |
           echo "Get version step starting"
+          git fetch origin --tags
           TAGS=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -5)
           echo "Found tags: $TAGS"
           if [ -n "$TAGS" ]; then
