@@ -167,6 +167,7 @@ jobs:
           echo "Build bottles step starting"
           mkdir -p /tmp/bottles/akclip/${{ steps.version.outputs.NEW_VERSION }}/bin
           cp target/release/akclip /tmp/bottles/akclip/${{ steps.version.outputs.NEW_VERSION }}/bin/
+          chmod +x /tmp/bottles/akclip/${{ steps.version.outputs.NEW_VERSION }}/bin/akclip
           cd /tmp/bottles
           tar czf /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz akclip
           echo "Bottle created"
