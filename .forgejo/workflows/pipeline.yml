@@ -191,6 +191,14 @@ jobs:
     if: github.event_name == 'issues'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
     steps:
+      - name: Checkout
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          git init
+          git remote add origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
+          git fetch origin "$GITHUB_REF" --depth=1
+          git checkout "$GITHUB_SHA"
+
       - name: Check labels
         id: check-labels
         run: |

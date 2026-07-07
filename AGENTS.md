@@ -10,9 +10,8 @@ The Forgejo Actions workflow (`.forgejo/workflows/pipeline.yml`) handles CI/CD j
 
 ## Triggers
 
-- **Push** to `main`, `devops`, or `issue-*`
+- **Push** to `main` or `devops`
 - **Issues** with `bug` or `enhancement` label (opened or labeled)
-- **@forgejo-actions** mention in issue/PR comments
 
 ---
 
@@ -127,17 +126,20 @@ something that merely looks correct.
 ## Step 4: Branch-Specific Action
 
 ### Issue with bug/enhancement label
-1. `git checkout -b issue-N devops`
-2. Run opencode to implement the fix
-3. Verify build+test pass
-4. `git push -u origin issue-N`
-5. Create PR to devops via API
-6. Exit 0
+1. Receive issue report from CI
+2. `git checkout devops`
+3. Implement the fix
+4. `git push origin devops`
+5. Verify job runs on devops → if fail, fix until pass
+6. When verify passes, `git push origin main`
+7. Orchestrate job runs on main → if fail, go back to devops and fix
+8. Exit 0
 
-### Push to main
-1. If commit has `[issue]` tag: skip to tidy (came from issue fix)
-2. The workflow YAML handles version detection, bumping, and release creation automatically
-3. opencode only needs to verify the pipeline succeeded and run tidy
+### Push to main (after verify passes)
+1. `git push origin main`
+2. Orchestrate job runs (build + test + release + report)
+3. If ORCH_FAILURE: go back to devops, fix, re-verify, push again
+4. Exit 0
 
 **Note**: The current implementation uses a Forgejo Actions workflow (`.forgejo/workflows/pipeline.yml`) that handles the entire release process. The workflow:
 - Fetches tags from remote using `git fetch origin main --tags`
