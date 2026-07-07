@@ -274,6 +274,33 @@ for i in 1 2 3 4 5; do
 done
 ```
 
+### Homebrew Bottle Building - Critical Lessons
+
+**Problem 1**: Bottle filename missing `_linux` suffix
+- Wrong: `akclip-0.1.32.x86_64.bottle.tar.gz`
+- Correct: `akclip-0.1.32.x86_64_linux.bottle.tar.gz`
+- Homebrew uses the filename suffix to determine which bottle to download
+
+**Problem 2**: Bottle tarball missing formula name prefix
+- Wrong structure: `0.1.32/bin/akclip`
+- Correct structure: `akclip/0.1.32/bin/akclip`
+- Homebrew expects the formula name as the top-level directory
+
+**Problem 3**: Binary missing executable permission
+- Must run `chmod +x` on the binary before tarring
+- Without this, users get "permission denied" errors
+
+**Correct bottle build workflow**:
+```bash
+mkdir -p /tmp/bottles/akclip/$VERSION/bin
+cp target/release/akclip /tmp/bottles/akclip/$VERSION/bin/
+chmod +x /tmp/bottles/akclip/$VERSION/bin/akclip
+cd /tmp/bottles
+tar czf /tmp/akclip-$VERSION.x86_64_linux.bottle.tar.gz akclip
+```
+
+**Forgejo release assets**: When uploading bottles to Forgejo releases, delete the old asset first before uploading a new one with the same name, otherwise Forgejo may serve the old file.
+
 ### Verify Sync Before Merging
 
 When merging fix commits from main to devops, first fetch and verify:
