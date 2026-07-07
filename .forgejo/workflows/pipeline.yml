@@ -63,6 +63,11 @@ jobs:
           git fetch origin "$GITHUB_REF" --depth=1
           git checkout "$GITHUB_SHA"
 
+      - name: Configure git
+        run: |
+          git config --global user.email "$BOT_EMAIL"
+          git config --global user.name "$BOT_NAME"
+
       - name: Build
         run: cargo build --release 2>&1 | tee /tmp/build.log
 
@@ -71,10 +76,9 @@ jobs:
 
       - name: Report build failure
         run: |
-          echo "Checking if build/test failed..."
-          if grep -q "error" /tmp/build.log 2>/dev/null || ! cargo test --release > /tmp/test.log 2>&1; then
+          if grep -q "error" /tmp/build.log 2>/dev/null || [ ! -f /tmp/test.log ]; then
             echo "Build/test failed"
-            .forgejo/scripts/report-to-opencode.sh "BUILD_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
+            .forgejo/scripts/report-to-opencode.sh "BUILD_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log 2>/dev/null || echo '')"
             exit 1
           fi
 
