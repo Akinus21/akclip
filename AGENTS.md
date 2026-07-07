@@ -103,7 +103,20 @@ After a successful release, the workflow automatically comments on issues that w
 The workflow parses recent commits and posts a comment like:
 > ✅ **This issue has been addressed in release vX.Y.Z!** The fix has been released. Please test and let us know if it works for you. If you encounter any further problems, please comment here and @forgejo_bot will be notified.
 
-### 4. Report Script Requirements
+### 4. Responding to Issues/Comments
+
+When opencode receives an issue or comment and needs more information, it can post a comment directly to the issue using the Forgejo API:
+
+```bash
+curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUM/comments" \
+    -H "Authorization: token $GITHUB_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"body": "Can you provide more details about..."}'
+```
+
+This allows two-way communication through GitHub issues.
+
+### 5. Report Script Requirements
 
 The report script MUST:
 - Use `if: success()` and `if: failure()` - NOT `if: always()` as fallback
@@ -112,7 +125,7 @@ The report script MUST:
 - Use temp files for JSON payload (avoids shell expansion issues)
 - Trim trailing whitespace from BASE URL
 
-### 4. Session Name Convention
+### 6. Session Name Convention
 
 Format: `Forgejo Pipeline: {repo-name}`
 
