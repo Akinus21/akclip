@@ -359,13 +359,13 @@ ISSUE_BODY
 
 ---
 
-Please fix this issue. Create a branch from devops, implement the fix, push with `fix(ci):` message to trigger the devops loop verify job.
+Please fix this issue. Create a branch from devops, implement the fix, push with "fix(ci):" message to trigger the devops loop verify job.
 
 Steps:
-1. `git checkout -b fix-issue-ISSUE_NUM devops`
+1. git checkout -b fix-issue-ISSUE_NUM devops
 2. Fix the issue in the code
-3. `git add -A && git commit -m "fix(ci): fix issue #ISSUE_NUM"`
-4. `git push -u origin fix-issue-ISSUE_NUM`
+3. git add -A && git commit -m "fix(ci): fix issue #ISSUE_NUM"
+4. git push -u origin fix-issue-ISSUE_NUM
 5. After verify passes, I will merge to devops and then to main
 MARKDOWN
           sed -i "s/ISSUE_NUM/$ISSUE_NUM/g; s|ISSUE_TITLE|$ISSUE_TITLE|g; s|ISSUE_BODY|$ISSUE_BODY|g; s|ISSUE_LABELS|$ISSUE_LABELS|g" /tmp/issue_report.md
