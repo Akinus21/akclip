@@ -11,7 +11,6 @@ PUSH_LOG="${5:-}"
 
 BASE="${OPENCODE_BASE_URL:-http://10.200.200.3:4000}"
 AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
-TARGET_TITLE="Forgejo Pipeline: akclip"
 
 echo "=== Reporting $REASON to opencode ==="
 
@@ -37,40 +36,31 @@ echo "Found session: $SESSION_ID"
 
 # Build message
 if [[ "$REASON" == *"_SUCCESS"* ]]; then
-    MSG="CI Success | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | CI completed successfully"
+    TEXT="CI Success | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | CI completed successfully"
 else
-    BUILD_TAIL=$(echo "$BUILD_LOG" | tail -30 2>/dev/null || echo "(empty)")
-    TEST_TAIL=$(echo "$TEST_LOG" | tail -30 2>/dev/null || echo "(empty)")
-    PUSH_TAIL=$(echo "$PUSH_LOG" | tail -30 2>/dev/null || echo "(empty)")
-    MSG="CI Failure | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | Repository: ${GITHUB_REPOSITORY:-} | Build: $BUILD_TAIL | Test: $TEST_TAIL | Push: $PUSH_TAIL"
+    TEXT="CI Failure | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | Repository: ${GITHUB_REPOSITORY:-} | Build: $BUILD_LOG | Test: $TEST_LOG | Push: $PUSH_LOG"
 fi
 
-echo "Message: $MSG"
+# Write Python script to temp file to avoid bash variable expansion issues
+cat > /tmp/send_report.py <<'PYEOF'
+import json, subprocess, sys, os
 
-# Create payload
-python3 <<PYEOF
-import json, subprocess, os
+text = sys.argv[1] if len(sys.argv) > 1 else os.environ.get('TEXT', '')
+auth = os.environ.get('AUTH', '')
+base = os.environ.get('BASE', '')
+session = os.environ.get('SESSION_ID', '')
 
-msg = """${MSG}"""
+payload = json.dumps({'parts': [{'type': 'text', 'text': text}]})
 
-payload = {"parts": [{"type": "text", "text": msg}]}
-with open('/tmp/msg.json', 'w') as f:
-    json.dump(payload, f)
-
-auth = "${AUTH}"
-base = "${BASE}"
-session = "${SESSION_ID}"
-
-result = subprocess.run([
-    'curl', '-s', '-u', auth,
-    '-X', 'POST',
-    f'{base}/session/{session}/message',
-    '-H', 'Content-Type: application/json',
-    '-d', '@/tmp/msg.json'
-], capture_output=True, text=True)
-
-print(f"Response: {result.stdout[:200] if result.stdout else 'empty'}")
-print(f"Stderr: {result.stderr[:100] if result.stderr else 'none'}")
+result = subprocess.run(
+    ['curl', '-s', '-u', auth, '-X', 'POST',
+     f'{base}/session/{session}/message',
+     '-H', 'Content-Type: application/json', '-d', payload],
+    capture_output=True, text=True
+)
+print('Response:', result.stdout[:200] if result.stdout else 'empty')
 PYEOF
+
+AUTH="$AUTH" BASE="$BASE" SESSION_ID="$SESSION_ID" TEXT="$TEXT" python3 /tmp/send_report.py "$TEXT"
 
 echo "=== Report complete ==="
