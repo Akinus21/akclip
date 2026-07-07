@@ -94,6 +94,8 @@ jobs:
       - name: Find highest tag
         id: find-tag
         run: |
+          echo "Fetching all tags..."
+          git fetch origin --tags || true
           TAGS=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -5)
           echo "Existing tags: $TAGS"
           if [ -n "$TAGS" ]; then
