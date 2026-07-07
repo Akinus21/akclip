@@ -3,6 +3,11 @@
 # report-to-opencode.sh — Reports CI results to the opencode agent
 # =============================================================================
 
+# Enable strict mode - any command failure will trigger ERR trap
+set -o pipefail
+set -o errtrace
+set -o functrace
+
 REASON="${1:-}"
 SHA="${2:-}"
 BUILD_LOG="${3:-}"
@@ -18,14 +23,68 @@ get_url() {
 BASE=$(get_url)
 AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
 TARGET_TITLE="Forgejo Pipeline: akclip"
+JOB_URL="${GITHUB_SERVER_URL:-https://forge.akinus21.com}/akinus/akclip/actions/runs/${GITHUB_RUN_ID:-unknown}"
+
+# Emergency notification function - fires even if script dies
+emergency_notify() {
+    local exit_code=$?
+    local reason="$REASON"
+    local sha="$SHA"
+    local job_url="$JOB_URL"
+    local base="$BASE"
+    local auth="$AUTH"
+    
+    echo "=== EMERGENCY NOTIFY (exit code: $exit_code) ==="
+    
+    # Build emergency message with whatever info we have
+    if [[ "$reason" == *"_SUCCESS"* ]]; then
+        local text="CI Emergency | Reason: $reason | Commit: $sha | Job: $job_url | CI completed (emergency exit)"
+    else
+        local text="CI Emergency | Reason: $reason | Commit: $sha | Job: $job_url | Build: $BUILD_LOG | Test: $TEST_LOG"
+    fi
+    
+    # Try to send even if everything else failed
+    for i in 1 2 3 4 5; do
+        local response
+        response=$(curl -s --connect-timeout 5 -u "$auth" -X POST \
+            "$base/session" 2>/dev/null)
+        if [ -n "$response" ]; then
+            local session_id
+            session_id=$(echo "$response" | python3 -c "
+import sys, json
+try:
+    for s in json.load(sys.stdin):
+        if 'Forgejo Pipeline: akclip' in (s.get('title','') or ''):
+            print(s['id'])
+            break
+except: pass
+" 2>/dev/null)
+            if [ -n "$session_id" ]; then
+                local payload
+                payload=$(python3 -c "import json,sys; print(json.dumps({'parts':[{'type':'text','text':sys.stdin.read()}]))" <<< "$text")
+                curl -s --connect-timeout 10 -u "$auth" -X POST \
+                    "$base/session/$session_id/message" \
+                    -H 'Content-Type: application/json' \
+                    -d "$payload" 2>/dev/null
+                echo "Emergency notification sent"
+                break
+            fi
+        fi
+        sleep 1
+    done
+}
+
+# Set ERR trap for emergency notification
+trap 'emergency_notify' ERR
 
 echo "=== REPORTING $REASON ==="
 echo "BASE: $BASE"
+echo "JOB_URL: $JOB_URL"
 
 # Find session ID with retry
 find_session() {
     local sessions response session_id
-    for i in 1 2 3; do
+    for i in 1 2 3 4 5; do
         sessions=$(curl -s --connect-timeout 5 -u "$AUTH" "$BASE/session" 2>/dev/null)
         if [ -n "$sessions" ] && echo "$sessions" | python3 -c "import sys,json; json.load(sys.stdin)" 2>/dev/null; then
             session_id=$(echo "$sessions" | python3 -c "
@@ -39,11 +98,13 @@ try:
 except: pass
 " 2>/dev/null)
             if [ -n "$session_id" ]; then
+                echo "Found session: $session_id"
                 echo "$session_id"
                 return 0
             fi
         fi
-        sleep 1
+        echo "Retry $i..."
+        sleep 2
     done
     return 1
 }
@@ -51,36 +112,43 @@ except: pass
 SESSION_ID=$(find_session)
 if [ -z "$SESSION_ID" ]; then
     echo "ERROR: Could not find session after retries"
-    exit 1
+    # Don't exit - let ERR trap fire
+    false
 fi
 
-echo "Found session: $SESSION_ID"
+echo "Using session: $SESSION_ID"
 
-# Build message - handle all success types
+# Build message
 if [[ "$REASON" == *"_SUCCESS"* ]]; then
-    TEXT="CI Success | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | CI completed successfully"
+    TEXT="CI Success | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | Job: $JOB_URL | CI completed successfully"
 else
-    TEXT="CI Failure | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | Repository: ${GITHUB_REPOSITORY:-} | Build: $BUILD_LOG | Test: $TEST_LOG | Push: $PUSH_LOG"
+    TEXT="CI Failure | Reason: $REASON | Commit: $SHA | Branch: ${GITHUB_REF:-} | Job: $JOB_URL | Repository: ${GITHUB_REPOSITORY:-} | Build: $BUILD_LOG | Test: $TEST_LOG | Push: $PUSH_LOG"
 fi
-
-echo "Sending report..."
 
 # Send message with retry
 send_report() {
     local msg="$1"
     local payload
-    payload=$(python3 -c "import json,sys; print(json.dumps({'parts':[{'type':'text','text':sys.stdin.read()}]))" <<< "$msg")
+    local response
     
-    for i in 1 2 3; do
+    for i in 1 2 3 4 5; do
+        payload=$(python3 -c "import json,sys; print(json.dumps({'parts':[{'type':'text','text':sys.stdin.read()}]))" <<< "$msg" 2>/dev/null)
+        if [ -z "$payload" ]; then
+            echo "Failed to create payload, retry $i"
+            sleep 1
+            continue
+        fi
+        
         response=$(curl -s --connect-timeout 10 -u "$AUTH" -X POST \
             "$BASE/session/$SESSION_ID/message" \
             -H 'Content-Type: application/json' \
             -d "$payload" 2>/dev/null)
         if [ -n "$response" ]; then
-            echo "Response: $response"
+            echo "Response: ${response:0:200}"
             return 0
         fi
-        sleep 1
+        echo "Retry $i..."
+        sleep 2
     done
     return 1
 }
@@ -88,6 +156,9 @@ send_report() {
 if send_report "$TEXT"; then
     echo "=== REPORT COMPLETE ==="
 else
-    echo "=== REPORT FAILED (continuing anyway) ==="
+    echo "=== REPORT FAILED - triggering emergency ==="
+    false
 fi
+
+trap - ERR
 exit 0

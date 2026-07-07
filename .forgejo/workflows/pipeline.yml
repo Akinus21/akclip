@@ -44,10 +44,14 @@ jobs:
           git config --global user.name "$BOT_NAME"
 
       - name: Build
-        run: cargo build --release 2>&1 | tee /tmp/build.log
+        run: |
+          set -o pipefail
+          cargo build --release 2>&1 | tee /tmp/build.log
 
       - name: Test
-        run: cargo test --release 2>&1 | tee /tmp/test.log
+        run: |
+          set -o pipefail
+          cargo test --release 2>&1 | tee /tmp/test.log
 
       - name: Report success
         if: success()
