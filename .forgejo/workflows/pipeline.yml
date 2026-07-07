@@ -80,15 +80,7 @@ jobs:
           SESSION_JSON=$(curl -s -u "$AUTH" "$BASE/session")
           echo "Sessions list response: $SESSION_JSON"
 
-          cat > /tmp/find_session.py << 'PYEOF'
-import sys, json, os
-sessions = json.load(sys.stdin)
-slug = os.environ.get('SESSION_SLUG', '')
-for s in sessions:
-    if s.get('slug') == slug:
-        print(s['id'])
-        break
-PYEOF
+          printf '%s\n' 'import sys, json, os' 'sessions = json.load(sys.stdin)' 'slug = os.environ.get("SESSION_SLUG", "")' 'for s in sessions:' '    if s.get("slug") == slug:' '        print(s["id"])' '        break' > /tmp/find_session.py
 
           SESSION_ID=$(echo "$SESSION_JSON" | SESSION_SLUG="$SESSION_SLUG" python3 /tmp/find_session.py 2>/dev/null || echo "")
 
