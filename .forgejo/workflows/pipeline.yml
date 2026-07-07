@@ -159,7 +159,7 @@ jobs:
         run: |
           echo "Push step starting"
           git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
-          git push origin main
+          git push origin HEAD:main
           git push origin "v${{ steps.version.outputs.NEW_VERSION }}"
 
       - name: Report success
