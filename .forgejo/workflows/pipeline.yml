@@ -159,6 +159,63 @@ jobs:
             -H "Content-Type: application/octet-stream" \
             --data-binary "@target/release/akclip"
 
+      - name: Build bottles
+        if: env.BREW_TAP_ENABLED == 'true'
+        run: |
+          echo "Build bottles step starting"
+          mkdir -p /tmp/bottles/${{ steps.version.outputs.NEW_VERSION }}/bin
+          cp target/release/akclip /tmp/bottles/${{ steps.version.outputs.NEW_VERSION }}/bin/
+          cd /tmp/bottles
+          tar czf /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz ${{ steps.version.outputs.NEW_VERSION }}
+          echo "Bottle created"
+
+      - name: Compute shasums
+        if: env.BREW_TAP_ENABLED == 'true'
+        id: shasums
+        run: |
+          echo "Compute shasums step starting"
+          X86_64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz | cut -d' ' -f1)
+          echo "X86_64_SHA=$X86_64_SHA" >> $GITHUB_OUTPUT
+          echo "x86_64: $X86_64_SHA"
+
+      - name: Upload bottles
+        if: env.BREW_TAP_ENABLED == 'true'
+        run: |
+          echo "Upload bottles step starting"
+          UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.NEW_VERSION }}" \
+            -H "Authorization: token $GITHUB_TOKEN" | grep -o '"upload_url":"[^"]*' | cut -d'"' -f4)
+          curl -s -X POST "$UPLOAD_URL?name=akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz" \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary @/tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz
+          echo "Bottle uploaded"
+
+      - name: Update homebrew formula
+        if: env.BREW_TAP_ENABLED == 'true'
+        run: |
+          echo "Update homebrew formula step starting"
+          git clone https://${{ env.TAP_TOKEN }}@forge.akinus21.com/${{ env.BREW_TAP_REPO }}.git /tmp/tap
+          cd /tmp/tap
+          FORMULA_PATH=$(ls Formula/akclip.rb 2>/dev/null || echo "")
+          if [ -z "$FORMULA_PATH" ]; then
+            echo "ERROR: Formula not found in tap"
+            exit 1
+          fi
+          echo "Found formula: $FORMULA_PATH"
+          VER=${{ steps.version.outputs.NEW_VERSION }}
+          sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA_PATH"
+          sed -i "s|^  url \".*\"|  url \"https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v$VER/akclip-v$VER\"|" "$FORMULA_PATH"
+          SOURCE_SHA=$(curl -sL "https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v$VER/akclip-v$VER" | shasum -a 256 | cut -d' ' -f1)
+          sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
+          sed -i "s|root_url \".*\"|root_url \"https://forge.akinus21.com/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
+          sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
+          rm -f /tmp/tap/Formula/akclip.rb.bak
+          cat "$FORMULA_PATH"
+          git add -A
+          git commit -m "chore: bump akclip to v$VER"
+          git push https://${{ env.TAP_TOKEN }}@forge.akinus21.com/${{ env.BREW_TAP_REPO }}.git main
+          echo "Formula updated and pushed"
+
       - name: Push
         id: push
         run: |
