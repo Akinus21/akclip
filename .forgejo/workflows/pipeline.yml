@@ -213,14 +213,14 @@ jobs:
 
       # Build bottles (if BREW_TAP_ENABLED)
       - name: Build bottles
-        if: env.BREW_TAP_ENABLED == 'true'
+        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
           echo "Building bottles for x86_64 and arm64..."
           cargo build --release --target x86_64-unknown-linux-gnu 2>&1 | tail -5
           cargo build --release --target aarch64-unknown-linux-gnu 2>&1 | tail -5
 
       - name: Create bottle directories
-        if: env.BREW_TAP_ENABLED == 'true'
+        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
           mkdir -p /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin
           cp target/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/
@@ -228,14 +228,14 @@ jobs:
           cp target/aarch64-unknown-linux-gnu/release/akclip /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }}/bin/ 2>/dev/null || true
 
       - name: Pack bottles
-        if: env.BREW_TAP_ENABLED == 'true'
+        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
           tar czf /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz -C /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }} .
           tar czf /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.arm64.bottle.tar.gz -C /tmp/bottles/akclip/${{ steps.bump.outputs.NEW_VERSION }} .
           echo "Bottles packed"
 
       - name: Calculate shasums
-        if: env.BREW_TAP_ENABLED == 'true'
+        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         id: shasums
         run: |
           X86_64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.bump.outputs.NEW_VERSION }}.x86_64.bottle.tar.gz | cut -d' ' -f1)
@@ -248,7 +248,7 @@ jobs:
           if ! [[ "$ARM64_SHA" =~ ^[0-9a-f]{64}$ ]]; then echo "ERROR: Invalid arm64 sha"; exit 1; fi
 
       - name: Upload bottles
-        if: env.BREW_TAP_ENABLED == 'true'
+        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
           UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.bump.outputs.NEW_VERSION }}" \
             -H "Authorization: token $GITHUB_TOKEN" | python3 -c "import sys,json; print(json.load(sys.stdin)['upload_url'].replace('{?name,label}',''))")
@@ -263,7 +263,7 @@ jobs:
 
       # Update Homebrew formula
       - name: Update Homebrew formula
-        if: env.BREW_TAP_ENABLED == 'true'
+        if: ${{ env.BREW_TAP_ENABLED == 'true' }}
         run: |
           git clone "https://$TAP_TOKEN@forge.akinus21.com/$BREW_TAP_REPO.git" /tmp/tap 2>/dev/null || \
           git clone "https://forge.akinus21.com/$BREW_TAP_REPO.git" /tmp/tap
