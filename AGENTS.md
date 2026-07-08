@@ -188,15 +188,14 @@ JOB_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 SESSION_ID=""
 for i in 1 2 3 4 5; do
     SESSIONS=$(curl -s --connect-timeout 10 -u "$AUTH" "$BASE/session")
-    SESSION_ID=$(echo "$SESSIONS" | python3 -c "
-import sys, json
-try:
-    for s in json.load(sys.stdin):
-        if 'Forgejo Pipeline: akclip' in (s.get('title','') or ''):
-            print(s['id'])
-            break
-except: pass
-")
+    SESSION_ID=$(echo "$SESSIONS" | TARGET_TITLE="$TARGET_TITLE" python3 -c "
+import sys, json, os
+title = os.environ.get('TARGET_TITLE', '')
+for s in json.load(sys.stdin):
+    if title in (s.get('title','') or ''):
+        print(s['id'])
+        break
+" 2>/dev/null || echo "")
     if [ -n "$SESSION_ID" ]; then
         break
     fi
