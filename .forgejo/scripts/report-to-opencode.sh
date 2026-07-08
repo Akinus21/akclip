@@ -11,7 +11,8 @@ PUSH_LOG="${5:-}"
 
 BASE=$(echo "${OPENCODE_BASE_URL}" | tr -d ' \t\n\r')
 AUTH="${OPENCODE_USER}:${OPENCODE_SERVER_PASSWORD}"
-TARGET_TITLE="Forgejo Pipeline: akclip"
+REPO_NAME=$(basename "$GITHUB_REPOSITORY")
+TARGET_TITLE="Forgejo Pipeline: $REPO_NAME"
 JOB_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
 echo "=== REPORTING $REASON ==="
@@ -23,15 +24,14 @@ for i in 1 2 3 4 5; do
     echo "Session lookup $i..."
     SESSIONS=$(curl -s --connect-timeout 10 -u "$AUTH" "$BASE/session")
     if [ -n "$SESSIONS" ]; then
-        SESSION_ID=$(echo "$SESSIONS" | python3 -c "
-import sys, json
-try:
-    for s in json.load(sys.stdin):
-        if 'Forgejo Pipeline: akclip' in (s.get('title','') or ''):
-            print(s['id'])
-            break
-except: pass
-")
+        SESSION_ID=$(echo "$SESSIONS" | TARGET_TITLE="$TARGET_TITLE" python3 -c "
+import sys, json, os
+title = os.environ.get('TARGET_TITLE', '')
+for s in json.load(sys.stdin):
+    if title in (s.get('title','') or ''):
+        print(s['id'])
+        break
+" 2>/dev/null || echo "")
         if [ -n "$SESSION_ID" ]; then
             echo "Found session: $SESSION_ID"
             break
