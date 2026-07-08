@@ -6,11 +6,10 @@ set -euo pipefail
 
 FILE_PATH="$1"
 
-BASE="${OPENCODE_BASE_URL:-http://10.200.200.3:4000}"
-BASE=$(echo "$BASE" | tr -d ' ')
-AUTH="${OPENCODE_USER:-opencode}:${OPENCODE_SERVER_PASSWORD:-}"
-
-TARGET_TITLE="Forgejo Pipeline: akclip"
+BASE=$(echo "${OPENCODE_BASE_URL}" | tr -d ' \t\n\r')
+AUTH="${OPENCODE_USER}:${OPENCODE_SERVER_PASSWORD}"
+REPO_NAME=$(basename "$GITHUB_REPOSITORY")
+TARGET_TITLE="Forgejo Pipeline: $REPO_NAME"
 
 echo "Sending message to opencode session: $TARGET_TITLE"
 
