@@ -223,7 +223,7 @@ jobs:
         id: push
         run: |
           echo "Push step starting"
-          git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
 
           echo "=== Pushing main ===" > /tmp/push.log
           git push origin HEAD:main >> /tmp/push.log 2>&1
