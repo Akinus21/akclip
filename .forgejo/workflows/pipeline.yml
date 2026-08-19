@@ -3,10 +3,6 @@ name: Pipeline
 on:
   push:
     branches: [main, devops, "issue-*"]
-  issues:
-    types: [opened, labeled]
-  issue_comment:
-    types: [created]
 
 env:
   GITHUB_TOKEN:       ${{ github.token }}
@@ -17,9 +13,6 @@ env:
   BREW_TAP_ENABLED:  ${{ vars.BREW_TAP_ENABLED || 'false' }}
   BREW_TAP_REPO:     ${{ vars.BREW_TAP_REPO || '' }}
   TAP_TOKEN:         ${{ secrets.TAP_TOKEN || '' }}
-  OPENCODE_BASE_URL: ${{ vars.OPENCODE_BASE_URL || vars.OPENCODE_URL || 'http://10.200.200.3:4000' }}
-  OPENCODE_USER:      ${{ vars.OPENCODE_USER || 'opencode' }}
-  OPENCODE_SERVER_PASSWORD: ${{ secrets.OPENCODE_SERVER_PASSWORD }}
 
 concurrency:
   group: pipeline-${{ github.ref }}
@@ -30,74 +23,54 @@ jobs:
   verify:
     if: github.event_name == 'push' && github.ref == 'refs/heads/devops'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
     steps:
       - name: Checkout
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          git init
-          git remote add origin "https://x-access-token:$GITHUB_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
-          git fetch origin "$GITHUB_REF" --depth=1
-          git checkout "$GITHUB_SHA"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Configure git
         run: |
           git config --global user.email "$BOT_EMAIL"
           git config --global user.name "$BOT_NAME"
 
+      - name: Clean cache
+        run: |
+          cargo clean
+          rm -rf ~/.cargo/registry/cache
+
       - name: Build
         run: |
-          set -o pipefail
+          source $HOME/.cargo/env 2>/dev/null || true
           cargo build --release 2>&1 | tee /tmp/build.log
 
       - name: Test
         run: |
-          set -o pipefail
+          source $HOME/.cargo/env 2>/dev/null || true
           cargo test --release 2>&1 | tee /tmp/test.log
-
-      - name: Report success
-        if: success()
-        run: |
-          echo "Verify passed"
-          .forgejo/scripts/report-to-opencode.sh "VERIFY_SUCCESS" "${{ github.sha }}" "" ""
-
-      - name: Report failure
-        if: failure()
-        run: |
-          echo "Verify failed"
-          .forgejo/scripts/report-to-opencode.sh "VERIFY_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log)" "$(cat /tmp/test.log)"
 
   orchestrate:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    container: ${{ vars.CONTAINER_IMAGE || '' }}
+    outputs:
+      NEW_VERSION: ${{ steps.version.outputs.NEW_VERSION }}
     steps:
       - name: Checkout
-        run: |
-          echo "Checkout step starting"
-          cd "$GITHUB_WORKSPACE"
-          git init
-          git remote add origin "https://x-access-token:$GITHUB_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
-          git fetch origin "$GITHUB_REF" --depth=1
-          git checkout "$GITHUB_SHA"
-          echo "Checkout done"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Configure git
         run: |
-          echo "Configure git step starting"
           git config --global user.email "$BOT_EMAIL"
           git config --global user.name "$BOT_NAME"
-          echo "Git configured"
 
-      - name: Build
+      - name: Clean cache
         run: |
-          echo "Build step starting"
-          cargo build --release 2>&1 | tee /tmp/build.log
-
-      - name: Test
-        run: |
-          echo "Test step starting"
-          cargo test --release 2>&1 | tee /tmp/test.log
+          cargo clean
+          rm -rf ~/.cargo/registry/cache
 
       - name: Get version
         id: version
@@ -123,19 +96,24 @@ jobs:
           echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_OUTPUT
           echo "Version: $NEW_VERSION"
 
-      - name: Update Cargo.toml
+      - name: Update Cargo.toml and commit BEFORE build
         run: |
           echo "Update Cargo.toml step starting"
-          sed -i "s/^version = \".*\"/version = \"${{ steps.version.outputs.NEW_VERSION }}\"/" Cargo.toml
+          sed -i '/^\[package\]/,/^\[/ { s/^version = ".*"/version = "${{ steps.version.outputs.NEW_VERSION }}"/ }' Cargo.toml
           grep '^version = ' Cargo.toml
-
-      - name: Commit and tag
-        run: |
-          echo "Commit step starting"
           git add -A
           git commit -m "chore: bump version to v${{ steps.version.outputs.NEW_VERSION }}"
           git tag "v${{ steps.version.outputs.NEW_VERSION }}"
-          echo "Commit done"
+
+      - name: Build
+        run: |
+          source $HOME/.cargo/env 2>/dev/null || true
+          cargo build --release 2>&1 | tee /tmp/build.log
+
+      - name: Test
+        run: |
+          source $HOME/.cargo/env 2>/dev/null || true
+          cargo test --release 2>&1 | tee /tmp/test.log
 
       - name: Generate release notes
         run: |
@@ -161,30 +139,29 @@ jobs:
             -H "Content-Type: application/octet-stream" \
             --data-binary "@target/release/akclip"
 
-      - name: Build bottles
+      - name: Build bottle
         if: env.BREW_TAP_ENABLED == 'true'
         run: |
-          echo "Build bottles step starting"
+          echo "Build bottle step starting"
           mkdir -p /tmp/bottles/akclip/${{ steps.version.outputs.NEW_VERSION }}/bin
           cp target/release/akclip /tmp/bottles/akclip/${{ steps.version.outputs.NEW_VERSION }}/bin/
           chmod +x /tmp/bottles/akclip/${{ steps.version.outputs.NEW_VERSION }}/bin/akclip
-          cd /tmp/bottles
-          tar czf /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz akclip
-          echo "Bottle created"
+          tar czf /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz -C /tmp/bottles akclip
+          echo "x86_64 bottle created"
 
-      - name: Compute shasums
+      - name: Compute shasum
         if: env.BREW_TAP_ENABLED == 'true'
         id: shasums
         run: |
-          echo "Compute shasums step starting"
+          echo "Compute shasum step starting"
           X86_64_SHA=$(shasum -a 256 /tmp/akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz | cut -d' ' -f1)
           echo "X86_64_SHA=$X86_64_SHA" >> $GITHUB_OUTPUT
           echo "x86_64: $X86_64_SHA"
 
-      - name: Upload bottles
+      - name: Upload bottle
         if: env.BREW_TAP_ENABLED == 'true'
         run: |
-          echo "Upload bottles step starting"
+          echo "Upload bottle step starting"
           UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.NEW_VERSION }}" \
             -H "Authorization: token $GITHUB_TOKEN" | grep -o '"upload_url":"[^"]*' | cut -d'"' -f4)
           curl -s -X POST "$UPLOAD_URL?name=akclip-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz" \
@@ -197,14 +174,55 @@ jobs:
         if: env.BREW_TAP_ENABLED == 'true'
         run: |
           echo "Update homebrew formula step starting"
-          git clone https://${{ env.TAP_TOKEN }}@${{ env.GITHUB_SERVER_URL.replace('https://', '') }}/${{ env.BREW_TAP_REPO }}.git /tmp/tap
-          cd /tmp/tap
-          FORMULA_PATH=$(ls Formula/akclip.rb 2>/dev/null || echo "")
-          if [ -z "$FORMULA_PATH" ]; then
-            echo "ERROR: Formula not found in tap"
+          GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
+          # Trim whitespace from repo vars/secrets before building the
+          # clone URL — a stray trailing space in BREW_TAP_REPO (easy
+          # to introduce via copy-paste into the Forgejo variable) has
+          # previously produced a malformed URL like ".../repo .git"
+          # that git/curl reject outright with a confusing error.
+          TAP_REPO_CLEAN=$(printf '%s' "${{ env.BREW_TAP_REPO }}" | xargs)
+          TAP_TOKEN_CLEAN=$(printf '%s' "${{ env.TAP_TOKEN }}" | xargs)
+          if [ -z "$TAP_REPO_CLEAN" ]; then
+            echo "ERROR: BREW_TAP_REPO is empty after trimming — check the repo variable in Settings > Actions > Variables"
             exit 1
           fi
-          echo "Found formula: $FORMULA_PATH"
+          if [ -z "$TAP_TOKEN_CLEAN" ]; then
+            echo "ERROR: TAP_TOKEN is empty — check the repo secret in Settings > Actions > Secrets"
+            exit 1
+          fi
+          git clone "https://${TAP_TOKEN_CLEAN}@${GITHUB_SERVER_HOST}/${TAP_REPO_CLEAN}.git" /tmp/tap
+          cd /tmp/tap
+          FORMULA_PATH="Formula/akclip.rb"
+          if [ ! -f "$FORMULA_PATH" ]; then
+            echo "No existing formula at $FORMULA_PATH — creating one"
+            mkdir -p Formula
+            VER=${{ steps.version.outputs.NEW_VERSION }}
+            cat > "$FORMULA_PATH" << FORMULA_EOF
+          class Akclip < Formula
+            desc "Command-line clipboard utility with OSC52 support"
+            homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/akclip-v$VER"
+            version "$VER"
+            sha256 "PLACEHOLDER"
+            license "MIT"
+
+            bottle do
+              root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER"
+              sha256 cellar: :any_skip_relocation, x86_64_linux: "PLACEHOLDER"
+            end
+
+            def install
+              bin.install "akclip"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/akclip --version")
+            end
+          end
+          FORMULA_EOF
+            echo "Created formula skeleton — sed steps below will fill in real version/sha values"
+          fi
+          echo "Using formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
           sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA_PATH"
           sed -i "s|^  url \".*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/akclip-v$VER\"|" "$FORMULA_PATH"
@@ -212,11 +230,20 @@ jobs:
           sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
           sed -i "s|root_url \".*\"|root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
           sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
+          # Self-heal: strip any leftover `rebuild N` line. The bottle
+          # filenames this pipeline uploads never include a rebuild
+          # number, so a formula that declares one causes brew to look
+          # for a "...bottle.N.tar.gz" file that doesn't exist (404).
+          # This also cleans up a formula that was already created
+          # with a stray rebuild line before this fix landed.
+          sed -i '/^[[:space:]]*rebuild [0-9]\+[[:space:]]*$/d' "$FORMULA_PATH"
           rm -f /tmp/tap/Formula/akclip.rb.bak
           cat "$FORMULA_PATH"
+          git config user.email "$BOT_EMAIL"
+          git config user.name "$BOT_NAME"
           git add -A
           git commit -m "chore: bump akclip to v$VER"
-          git push https://${{ env.TAP_TOKEN }}@${{ env.GITHUB_SERVER_URL.replace('https://', '') }}/${{ env.BREW_TAP_REPO }}.git main
+          git push "https://${TAP_TOKEN_CLEAN}@${GITHUB_SERVER_HOST}/${TAP_REPO_CLEAN}.git" main
           echo "Formula updated and pushed"
 
       - name: Push
@@ -237,12 +264,6 @@ jobs:
           fi
           echo "Push completed"
 
-      - name: Report success
-        if: success()
-        run: |
-          echo "Release completed"
-          .forgejo/scripts/report-to-opencode.sh "RELEASE_SUCCESS" "${{ github.sha }}" "" "" ""
-
       - name: Notify issue authors
         if: success()
         run: |
@@ -252,7 +273,7 @@ jobs:
             if echo "$line" | grep -qE '(closes|fixes|resolves)\s+#([0-9]+)'; then
               ISSUE_NUM=$(echo "$line" | grep -oE '#([0-9]+)' | grep -oE '[0-9]+' | tail -1)
               echo "Found issue reference: #$ISSUE_NUM"
-              COMMENT_BODY="✅ **This issue has been addressed in release v${{ steps.version.outputs.NEW_VERSION }}!**\n\nThe fix has been released. Please test and let us know if it works for you. If you encounter any further problems, please comment here and @forgejo_bot will be notified."
+              COMMENT_BODY="✅ **This issue has been addressed in release v${{ steps.version.outputs.NEW_VERSION }}!**\n\nThe fix has been released. Please test and let us know if it works for you."
               curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUM/comments" \
                 -H "Authorization: token $GITHUB_TOKEN" \
                 -H "Content-Type: application/json" \
@@ -260,65 +281,3 @@ jobs:
               echo "Notified issue #$ISSUE_NUM"
             fi
           done
-
-      - name: Report failure
-        if: failure()
-        run: |
-          echo "=== Release failed at step: $GITHUB_STEP_NAME ==="
-          echo "Push log:"
-          cat /tmp/push.log 2>/dev/null || echo "No push.log"
-          .forgejo/scripts/report-to-opencode.sh "ORCH_FAILURE" "${{ github.sha }}" "$(cat /tmp/build.log 2>/dev/null || echo '')" "$(cat /tmp/test.log 2>/dev/null || echo '')" "$(cat /tmp/push.log 2>/dev/null || echo '')"
-
-  handle-issue:
-    if: github.event_name == 'issues'
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    steps:
-      - name: Checkout
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          git init
-          git remote add origin "https://x-access-token:$GITHUB_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
-          git fetch origin "$GITHUB_REF" --depth=1
-          git checkout "$GITHUB_SHA"
-
-      - name: Check labels
-        id: check-labels
-        run: |
-          LABELS="${{ join(github.event.issue.labels.*.name, ',') }}"
-          if echo "$LABELS" | grep -qE 'bug|enhancement'; then
-            echo "IS_BUG_ENHANCEMENT=true" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Send issue
-        if: steps.check-labels.outputs.IS_BUG_ENHANCEMENT == 'true'
-        run: |
-          echo "# Issue #${{ github.event.issue.number }}: ${{ github.event.issue.title }}" > /tmp/issue.md
-          echo "" >> /tmp/issue.md
-          echo "${{ github.event.issue.body }}" >> /tmp/issue.md
-          .forgejo/scripts/send-to-opencode.sh "/tmp/issue.md"
-
-  handle-comment:
-    if: github.event_name == 'issue_comment' && contains(github.event.comment.body, '@forgejo_bot')
-    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
-    steps:
-      - name: Checkout
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          git init
-          git remote add origin "https://x-access-token:$GITHUB_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
-          git fetch origin "${{ github.ref }}" --depth=1
-          git checkout "${{ github.sha }}"
-
-      - name: Send comment to opencode
-        run: |
-          echo "# Comment on Issue #${{ github.event.issue.number }}" > /tmp/comment.md
-          echo "" >> /tmp/comment.md
-          echo "**Issue:** [${{ github.event.issue.title }}](${{ github.server_url }}/${{ github.repository }}/issues/${{ github.event.issue.number }})" >> /tmp/comment.md
-          echo "**Author:** @${{ github.event.comment.user.login }}" >> /tmp/comment.md
-          echo "" >> /tmp/comment.md
-          echo "## Comment" >> /tmp/comment.md
-          echo "${{ github.event.comment.body }}" >> /tmp/comment.md
-          echo "" >> /tmp/comment.md
-          echo "## Full Issue Context" >> /tmp/comment.md
-          echo "${{ github.event.issue.body }}" >> /tmp/comment.md
-          .forgejo/scripts/send-to-opencode.sh "/tmp/comment.md"

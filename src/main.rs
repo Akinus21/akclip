@@ -21,6 +21,11 @@ Description:
 Examples:
     # Read clipboard contents
     akclip
+    akclip get
+
+    # Write stdin to clipboard
+    echo "Hello, World!" | akclip
+    echo "Hello, World!" | akclip set
 
     # Write command output to clipboard
     akclip cat file.txt
@@ -50,10 +55,59 @@ fn print_version() {
     println!("akclip version {}", env!("CARGO_PKG_VERSION"));
 }
 
+/// Reads the clipboard (respecting AKCLIP_GET_CMD if set) and prints it to
+/// stdout. Exits the process — never returns.
+fn read_clipboard_to_stdout() -> ! {
+    // Check for custom get command
+    if let Some(cmd) = read_env_var("AKCLIP_GET_CMD") {
+        match Command::new(&cmd).output() {
+            Ok(output) => {
+                if output.status.success() {
+                    print!("{}", String::from_utf8_lossy(&output.stdout));
+                    exit(0);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    match clipboard::get_clipboard_content() {
+        Ok(content) => {
+            print!("{}", content);
+            exit(0);
+        }
+        Err(e) => {
+            eprintln!("Error reading clipboard: {}", e);
+            exit(1);
+        }
+    }
+}
+
+/// Reads all of stdin and writes it to the clipboard. Exits the process —
+/// never returns.
+fn set_clipboard_from_stdin() -> ! {
+    let mut buf = String::new();
+    if let Err(e) = io::stdin().read_to_string(&mut buf) {
+        eprintln!("Error reading from stdin: {}", e);
+        exit(1);
+    }
+    match clipboard::set_clipboard_content(&buf) {
+        Ok(()) => {
+            println!("Clipboard set successfully");
+            exit(0);
+        }
+        Err(e) => {
+            eprintln!("Error setting clipboard: {}", e);
+            exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
 
-    // Handle help flags before any command logic
+    // Handle help flags and explicit get/set subcommands before any other
+    // command logic.
     if args.len() > 1 {
         let first_arg = &args[1];
         match first_arg.as_str() {
@@ -65,6 +119,17 @@ fn main() {
                 print_version();
                 exit(0);
             }
+            // Explicit `akclip get` — same as running akclip with no
+            // arguments, but discoverable and scriptable without relying on
+            // the no-args default.
+            "get" if args.len() == 2 => {
+                read_clipboard_to_stdout();
+            }
+            // Explicit `akclip set` — reads stdin and writes it to the
+            // clipboard, same as `... | akclip` with no arguments.
+            "set" if args.len() == 2 => {
+                set_clipboard_from_stdin();
+            }
             _ => {}
         }
     }
@@ -74,46 +139,10 @@ fn main() {
     // whatever is on stdin into the clipboard instead of reading the clipboard.
     if args.len() < 2 {
         if !io::stdin().is_terminal() {
-            let mut buf = String::new();
-            if let Err(e) = io::stdin().read_to_string(&mut buf) {
-                eprintln!("Error reading from stdin: {}", e);
-                exit(1);
-            }
-            match clipboard::set_clipboard_content(&buf) {
-                Ok(()) => {
-                    println!("Clipboard set successfully");
-                    exit(0);
-                }
-                Err(e) => {
-                    eprintln!("Error setting clipboard: {}", e);
-                    exit(1);
-                }
-            }
+            set_clipboard_from_stdin();
         }
 
-        // Check for custom get command
-        if let Some(cmd) = read_env_var("AKCLIP_GET_CMD") {
-            match Command::new(&cmd).output() {
-                Ok(output) => {
-                    if output.status.success() {
-                        print!("{}", String::from_utf8_lossy(&output.stdout));
-                        exit(0);
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-
-        match clipboard::get_clipboard_content() {
-            Ok(content) => {
-                print!("{}", content);
-                exit(0);
-            }
-            Err(e) => {
-                eprintln!("Error reading clipboard: {}", e);
-                exit(1);
-            }
-        }
+        read_clipboard_to_stdout();
     }
 
     // Everything after "akclip" is the command to run. We join the args back
