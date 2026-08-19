@@ -99,6 +99,15 @@ jobs:
       - name: Update Cargo.toml and commit BEFORE build
         run: |
           echo "Update Cargo.toml step starting"
+          # Sync to the real tip of main before committing. Without this, a
+          # manual re-run of an already-succeeded job starts from the stale
+          # checkout of the original triggering commit — but that run's own
+          # version-bump commit has since moved main forward, so the later
+          # `git push origin HEAD:main` is a non-fast-forward and fails even
+          # though build/test/release all pass. Resetting here means every
+          # run (fresh push or re-run) always builds on the latest remote tip.
+          git fetch origin main
+          git reset --hard origin/main
           sed -i '/^\[package\]/,/^\[/ { s/^version = ".*"/version = "${{ steps.version.outputs.NEW_VERSION }}"/ }' Cargo.toml
           grep '^version = ' Cargo.toml
           git add -A
