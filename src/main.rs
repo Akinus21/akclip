@@ -31,6 +31,13 @@ Examples:
     akclip cat file.txt
     akclip echo "Hello, World!"
 
+    # Append to clipboard instead of overwriting — run this several times
+    # in a row and each result is added after the last, separated by a
+    # newline (or AKCLIP_APPEND_SEP)
+    akclip append echo "first"
+    akclip append echo "second"
+    echo "third" | akclip append
+
     # Pipe clipboard contents
     akclip | grep "something"
 
@@ -39,8 +46,9 @@ Examples:
     akclip --help
 
 Environment Variables:
-    AKCLIP_GET_CMD   Custom command for getting clipboard content
-    AKCLIP_SET_CMD   Custom command for setting clipboard content
+    AKCLIP_GET_CMD     Custom command for getting clipboard content
+    AKCLIP_SET_CMD     Custom command for setting clipboard content
+    AKCLIP_APPEND_SEP  Separator inserted between appended entries (default: "\n")
 
 Platform-Specific Details:
     macOS: Uses native pbpaste and pbcopy commands
@@ -103,6 +111,105 @@ fn set_clipboard_from_stdin() -> ! {
     }
 }
 
+/// Separator inserted between the existing clipboard content and newly
+/// appended content. Defaults to a newline; override with
+/// AKCLIP_APPEND_SEP (e.g. AKCLIP_APPEND_SEP=", " to build a CSV-ish line).
+fn append_separator() -> String {
+    read_env_var("AKCLIP_APPEND_SEP").unwrap_or_else(|| "\n".to_string())
+}
+
+/// Appends `new_content` to whatever is currently on the clipboard (read via
+/// AKCLIP_GET_CMD / the platform tool, same as `akclip get`) and writes the
+/// combined result back (via AKCLIP_SET_CMD / the platform tool, same as
+/// `akclip set`). If the clipboard is currently empty or unreadable, this
+/// behaves like a plain set.
+fn append_to_clipboard(new_content: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let existing = clipboard::get_clipboard_content().unwrap_or_default();
+    let combined = if existing.is_empty() {
+        new_content.to_string()
+    } else {
+        format!("{}{}{}", existing, append_separator(), new_content)
+    };
+    clipboard::set_clipboard_content(&combined)
+}
+
+/// Reads all of stdin and appends it to the clipboard. Exits the process —
+/// never returns.
+fn append_clipboard_from_stdin() -> ! {
+    let mut buf = String::new();
+    if let Err(e) = io::stdin().read_to_string(&mut buf) {
+        eprintln!("Error reading from stdin: {}", e);
+        exit(1);
+    }
+    match append_to_clipboard(&buf) {
+        Ok(()) => {
+            println!("Clipboard appended successfully");
+            exit(0);
+        }
+        Err(e) => {
+            eprintln!("Error appending to clipboard: {}", e);
+            exit(1);
+        }
+    }
+}
+
+/// Runs `command_str` through the platform shell and returns its captured
+/// stdout. Exits the process directly (never returns to the caller) if the
+/// command fails to spawn, exits non-zero, or produces no stdout.
+fn execute_command_stdout(command_str: &str) -> String {
+    #[cfg(unix)]
+    let output = match Command::new("sh").arg("-c").arg(command_str).output() {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("Error executing command '{}': {}", command_str, e);
+            exit(1);
+        }
+    };
+
+    #[cfg(windows)]
+    let output = match Command::new("cmd").args(["/C", command_str]).output() {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("Error executing command '{}': {}", command_str, e);
+            exit(1);
+        }
+    };
+
+    if !output.status.success() {
+        eprintln!(
+            "Command '{}' failed with exit code: {:?}",
+            command_str,
+            output.status.code()
+        );
+        exit(1);
+    }
+
+    let content = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    if content.is_empty() {
+        eprintln!("Command '{}' produced no output to copy to clipboard", command_str);
+        exit(1);
+    }
+
+    content
+}
+
+/// Runs `command_str` and appends its stdout to the clipboard. Exits the
+/// process — never returns.
+fn run_and_append(command_str: &str) -> ! {
+    let content = execute_command_stdout(command_str);
+    match append_to_clipboard(&content) {
+        Ok(()) => {
+            println!("Clipboard appended successfully");
+            exit(0);
+        }
+        Err(e) => {
+            eprintln!("Error appending to clipboard: {}", e);
+            exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
 
@@ -129,6 +236,20 @@ fn main() {
             // clipboard, same as `... | akclip` with no arguments.
             "set" if args.len() == 2 => {
                 set_clipboard_from_stdin();
+            }
+            // `akclip append` — reads stdin and appends it to whatever is
+            // currently on the clipboard.
+            "append" if args.len() == 2 => {
+                append_clipboard_from_stdin();
+            }
+            // `akclip append <command...>` — runs the command and appends
+            // its stdout to the clipboard, so a chain of these builds up
+            // the clipboard contents call by call:
+            //   akclip append echo "one"
+            //   akclip append echo "two"   # clipboard now: one\ntwo
+            "append" => {
+                let command_str = args[2..].join(" ");
+                run_and_append(&command_str);
             }
             _ => {}
         }
@@ -177,47 +298,7 @@ fn main() {
 
     // Execute the user-supplied command through the platform shell so that
     // shell syntax (pipes, joins, etc.) is interpreted as in a normal shell.
-    #[cfg(unix)]
-    let output = match Command::new("sh")
-        .arg("-c")
-        .arg(&command_str)
-        .output()
-    {
-        Ok(out) => out,
-        Err(e) => {
-            eprintln!("Error executing command '{}': {}", command_str, e);
-            exit(1);
-        }
-    };
-
-    #[cfg(windows)]
-    let output = match Command::new("cmd")
-        .args(["/C", &command_str])
-        .output()
-    {
-        Ok(out) => out,
-        Err(e) => {
-            eprintln!("Error executing command '{}': {}", command_str, e);
-            exit(1);
-        }
-    };
-
-    if !output.status.success() {
-        eprintln!(
-            "Command '{}' failed with exit code: {:?}",
-            command_str,
-            output.status.code()
-        );
-        exit(1);
-    }
-
-    let content = String::from_utf8_lossy(&output.stdout);
-
-    // If command produced no stdout output, treat as error
-    if content.is_empty() {
-        eprintln!("Command '{}' produced no output to copy to clipboard", command_str);
-        exit(1);
-    }
+    let content = execute_command_stdout(&command_str);
 
     match clipboard::set_clipboard_content(&content) {
         Ok(()) => {
@@ -484,6 +565,113 @@ mod tests {
         assert!(output.status.success(), "expected exit 0, got {:?}", output.status);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.is_empty(), "expected empty stderr, got {:?}", stderr);
+    }
+
+    #[test]
+    fn test_append_separator_default() {
+        let _g = lock_env();
+        env::remove_var("AKCLIP_APPEND_SEP");
+        assert_eq!(append_separator(), "\n");
+    }
+
+    #[test]
+    fn test_append_separator_custom() {
+        let _g = lock_env();
+        env::set_var("AKCLIP_APPEND_SEP", ", ");
+        assert_eq!(append_separator(), ", ");
+        env::remove_var("AKCLIP_APPEND_SEP");
+    }
+
+    /// Fake get/set shims backed by a temp file, so append's read-modify-write
+    /// round trip can be exercised without a real clipboard tool.
+    fn fake_clip_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("akclip-test-clip-{}", std::process::id()))
+    }
+
+    fn ensure_fake_clip_shims() -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let clip = fake_clip_path();
+        let get_shim = std::env::temp_dir().join("akclip-test-fake-get.sh");
+        let set_shim = std::env::temp_dir().join("akclip-test-fake-set.sh");
+        let _ = std::fs::write(
+            &get_shim,
+            format!("#!/bin/sh\ncat {:?} 2>/dev/null\n", clip),
+        );
+        let _ = std::fs::write(&set_shim, format!("#!/bin/sh\ncat > {:?}\n", clip));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for p in [&get_shim, &set_shim] {
+                if let Ok(meta) = std::fs::metadata(p) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o755);
+                    let _ = std::fs::set_permissions(p, perms);
+                }
+            }
+        }
+        (clip, get_shim, set_shim)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_append_command_builds_up_clipboard() {
+        let _g = lock_env();
+        let (clip, get_shim, set_shim) = ensure_fake_clip_shims();
+        let _ = std::fs::remove_file(&clip);
+        env::set_var("AKCLIP_GET_CMD", &get_shim);
+        env::set_var("AKCLIP_SET_CMD", &set_shim);
+        env::remove_var("AKCLIP_APPEND_SEP");
+
+        let run = |arg: &str| {
+            std::process::Command::new(binary_path())
+                .args(["append", "printf", arg])
+                .env("AKCLIP_GET_CMD", &get_shim)
+                .env("AKCLIP_SET_CMD", &set_shim)
+                .output()
+                .expect("failed to spawn akclip append")
+        };
+
+        let first = run("one");
+        assert!(first.status.success(), "first append failed: {:?}", first);
+        let second = run("two");
+        assert!(second.status.success(), "second append failed: {:?}", second);
+
+        let final_content = std::fs::read_to_string(&clip).unwrap_or_default();
+        assert_eq!(final_content, "one\ntwo");
+
+        env::remove_var("AKCLIP_GET_CMD");
+        env::remove_var("AKCLIP_SET_CMD");
+        let _ = std::fs::remove_file(&clip);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_append_stdin_appends_to_existing() {
+        let _g = lock_env();
+        let (clip, get_shim, set_shim) = ensure_fake_clip_shims();
+        std::fs::write(&clip, "existing").expect("seed clip file");
+        env::remove_var("AKCLIP_APPEND_SEP");
+
+        let mut child = std::process::Command::new(binary_path())
+            .arg("append")
+            .env("AKCLIP_GET_CMD", &get_shim)
+            .env("AKCLIP_SET_CMD", &set_shim)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("failed to spawn akclip append (stdin)");
+        {
+            use std::io::Write;
+            let stdin = child.stdin.as_mut().expect("piped stdin");
+            stdin.write_all(b"new-data").expect("write stdin");
+        }
+        let output = child.wait_with_output().expect("failed to wait");
+        assert!(output.status.success(), "expected exit 0, got {:?}", output.status);
+
+        let final_content = std::fs::read_to_string(&clip).unwrap_or_default();
+        assert_eq!(final_content, "existing\nnew-data");
+
+        let _ = std::fs::remove_file(&clip);
     }
 
     #[cfg(unix)]
